@@ -233,15 +233,37 @@ umask 0000
   work/wave2-intake-20261214-112353 11085:2 11177:1 11192:2 11201:2
 ```
 
-The roster must exactly match `bids-passed.txt`. Check current source exclusions,
+The roster must exactly match `bids-passed.txt`. Use `--also INTAKE SUBJECT:UGR_RUNS`
+for one extra independently verified visit. Each list must match separately;
+neither intake is edited. Check current source exclusions,
 inventory, echoes, sidecars and events before launch. Processing uses ses-02
 WarpKit (four jobs), IntendedFor, MRIQC (one visit at a time), then fMRIPrep
-(two subjects). `--wave2-func` restricts BOLD and SBRefs to ses-02 while keeping
-anatomy available; shared subject reports/anatomical derivatives may be updated.
+(two subjects). `--wave2-func` builds a fresh subject-specific PyBIDS database
+in scratch inside the fMRIPrep image. The reopened index must select baseline
+T1w, exactly the ses-02 magnitude echo groups, references and fieldmaps. The
+workflow uses this database via `--bids-database-dir` and the standard magnitude
+filter. Do not set a session entity in that filter: fMRIPrep 25.2.5 supplies
+both visits to NiWorkflows and rejects an override with just 02. Shared subject
+reports/anatomical derivatives may be updated.
 Standard read-only checks still inspect both visits. Verify all four new echoes,
 MNI BOLD and confound lengths per run. No overwrite option, TEDANA, QC refresh
 or eligibility changes. A prerequisite failure stops the queue; inspect the
 new `processing-*/wave2_missing-paths.tsv` under the intake directory.
+
+The December 14 four-visit attempt stopped at fMRIPrep input selection.
+Resume from both passed intakes, without prepdata or an overwrite flag:
+
+```bash
+umask 0000
+/ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python -u code/run_wave2_processing.py \
+  --apply work/wave2-intake-20261214-112353 11085:2 11177:1 11192:2 11201:2 \
+  --also work/wave2-11128-20261214-154412 11128:2
+```
+
+Expect five visits and 19 runs. Existing complete WarpKit/MRIQC outputs are
+skipped; the original failed scratch directory is not reused. Each launched
+subject must print `INDEX PASSED` before fMRIPrep starts. Preview without
+`--apply` checks the two rosters and BIDS inputs only, not the container.
 
 ### `plan_source_intake.py`
 

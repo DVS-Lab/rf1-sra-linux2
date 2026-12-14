@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -86,11 +87,63 @@ out = Path(sys.argv[sys.argv.index('--outdir') + 1])
         self.assertEqual(fmaps["01"].read_text(), "{}")
         self.assertIn("IntendedFor", json.loads(fmaps["02"].read_text()))
 
-    def test_wave2_filter_keeps_anatomy_and_magnitude_rules(self):
-        original = json.loads((CODE / "fmriprep_config.json").read_text())
+    def test_extra_visit_requires_an_independent_pass_list(self):
+        extra = self.root / "work/extra"
+        put(extra / "inventory.json", (self.intake / "inventory.json").read_text().replace("10001", "10002"))
+        put(extra / "bids-passed.txt", "10002\n")
+        for p in self.func.iterdir():
+            put(Path(str(p).replace("sub-10001", "sub-10002")))
+        args = [self.root, self.intake, ["10001:1"]]
+        runs = wave.plan_batch(*args, [extra, "10002:1"], self.excluded)
+        self.assertEqual(set(runs), {"10001", "10002"})
+        with self.assertRaisesRegex(ValueError, "Duplicate visit"):
+            wave.plan_batch(*args, [self.intake, "10001:1"], self.excluded)
+        put(extra / "bids-passed.txt", "10002\n10003\n")
+        with self.assertRaisesRegex(ValueError, "bids-passed"):
+            wave.plan_batch(*args, [extra, "10002:1"], self.excluded)
+
+    def test_wave2_does_not_override_reserved_sessions(self):
+        filters = json.loads((CODE / "fmriprep_config.json").read_text())
         for key in ("bold", "sbref"):
-            original[key]["session"] = "02"
-        self.assertEqual(original, json.loads((CODE / "fmriprep_wave2_func.json").read_text()))
+            self.assertNotIn("session", filters[key])
+            self.assertEqual(filters[key]["part"], [None, "mag"])
+
+    def test_wave2_launch_requires_checked_database(self):
+        code = self.root / "code"
+        code.mkdir()
+        for name in ("fmriprep.sh", "pipeline_common.sh", "index_wave2_fmriprep.py"):
+            shutil.copy(CODE / name, code)
+        common = code / "pipeline_common.sh"
+        common.write_text(common.read_text().replace("/ZPOOL/data/tools", str(self.root / "tools")))
+        put(self.root / "tools/fmriprep-25.2.5.simg")
+        put(self.root / "tools/licenses/fs_license.txt")
+        put(self.root / "bids/sub-10001/ses-01/anat/sub-10001_ses-01_T1w.nii.gz")
+        put(code / "check_pipeline_state.py", "from pathlib import Path\nraise SystemExit(not Path('done').exists())")
+        put(code / "date", "#!/bin/sh\necho 1\n")
+        put(code / "realpath", '#!/bin/sh\necho "$2"\n')
+        put(code / "apptainer", """#!/bin/bash
+set -eu
+if [[ $1 == exec ]]; then
+  [[ $* == *'/base/code/index_wave2_fmriprep.py 10001 /scratch/index.'* ]] || exit 10
+  [[ $FAIL_INDEX == 0 ]] || exit 42
+  index="${!#}"
+  echo "$index" > db
+  touch "$SCRATCH_ROOT/$(whoami)/fmriprep-sub-10001-wave2-index-v1/${index##*/}/layout_index.sqlite"
+else
+  [[ $* == *"--bids-database-dir $(cat db)"* ]] || exit 11
+  [[ $* == *"--bids-filter-file /base/code/fmriprep_config.json"* ]] || exit 12
+  touch done
+fi
+""")
+        for name in ("date", "realpath", "apptainer"):
+            (code / name).chmod(0o755)
+        for failure, status in (("1", 42), ("0", 0)):
+            env = dict(os.environ, PATH=f"{code}:{os.environ['PATH']}",
+                       SCRATCH_ROOT=str(self.root), FAIL_INDEX=failure)
+            result = subprocess.run(["bash", "code/fmriprep.sh", "--wave2-func", "10001"],
+                                    env=env, cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, status, result)
+            self.assertEqual((self.root / "done").exists(), status == 0)
 
     def test_products_reject_missing_echo_and_short_confounds(self):
         stem = self.plan("10001:1")["10001"][0]

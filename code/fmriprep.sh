@@ -65,13 +65,12 @@ IFS=' ' read -r -a output_spaces <<< "$FMRIPREP_OUTPUT_SPACES"
 lock_acquired=0
 
 bids_subject_dir="${bidsdir}/sub-${sub}"
-filter_file=fmriprep_config.json
 if ((wave2_func)); then
-  filter_file=fmriprep_wave2_func.json
-  rf1_require_file "$scriptdir/$filter_file"
+  [[ "$sub" =~ ^[0-9]{5}$ ]] || { usage; exit 2; }
+  rf1_require_file "$scriptdir/index_wave2_fmriprep.py"
+  rf1_require_dir "$bids_subject_dir/ses-01/anat"
   rf1_require_dir "$bids_subject_dir/ses-02/func"
-  # Use a separate workflow cache; anatomical inputs remain subject-wide.
-  scratchdir="${scratchdir}-wave2-func"
+  scratchdir="${scratchdir}-wave2-index-v1"
 fi
 if [[ ! -d "$bids_subject_dir" ]]; then
   if ((dry_run)); then
@@ -117,14 +116,15 @@ trap cleanup_lock EXIT
 export APPTAINERENV_TEMPLATEFLOW_HOME=/opt/templateflow
 export APPTAINERENV_MPLCONFIGDIR=/opt/mplconfigdir
 
-cmd=(
-  apptainer run --cleanenv
+bindings=(
   -B "${TEMPLATEFLOW_HOME}:/opt/templateflow"
   -B "${MPLCONFIGDIR_HOST}:/opt/mplconfigdir"
   -B "${PROJECT_ROOT}:/base"
   -B "${LICENSES_DIR}:/opts"
   -B "${scratchdir}:/scratch"
-  "$FMRIPREP_IMAGE"
+)
+cmd=(
+  apptainer run --cleanenv "${bindings[@]}" "$FMRIPREP_IMAGE"
   /base/bids /base/derivatives/fmriprep
   participant --participant_label "$sub"
   --stop-on-first-crash
@@ -134,12 +134,28 @@ cmd=(
   --me-output-echos
   --output-spaces "${output_spaces[@]}"
   --cifti-output "$FMRIPREP_CIFTI_DENSITY"
-  --bids-filter-file "/base/code/$filter_file"
+  --bids-filter-file /base/code/fmriprep_config.json
   --skip-bids-validation
   --fs-license-file /opts/fs_license.txt
   --fs-subjects-dir /base/derivatives/freesurfer
   -w /scratch
 )
+
+if ((wave2_func)); then
+  # Build and reopen the index with the image's own PyBIDS and NiWorkflows.
+  # Keep the same absolute BIDS paths in both invocations.
+  index_dir="${scratchdir}/index.DRYRUN"
+  if ((!dry_run)); then
+    rf1_require_file "$FMRIPREP_IMAGE"
+    rf1_require_file "${LICENSES_DIR}/fs_license.txt"
+    mkdir -p "$scratchdir"
+    index_dir="$(mktemp -d "$scratchdir/index.XXXXXXXX")"
+    apptainer exec --cleanenv "${bindings[@]}" "$FMRIPREP_IMAGE" \
+      python /base/code/index_wave2_fmriprep.py "$sub" "/scratch/${index_dir##*/}"
+    rf1_require_file "$index_dir/layout_index.sqlite"
+  fi
+  cmd+=(--bids-database-dir "/scratch/${index_dir##*/}")
+fi
 
 printf 'fMRIPrep command:'
 printf ' %q' "${cmd[@]}"

@@ -18,6 +18,9 @@ from participants import exclusions
 
 
 def preflight(root, intake, specs, excluded_root):
+    intake = intake.resolve()
+    if intake.parent != (root / "work").resolve() or not intake.is_dir():
+        raise ValueError("Expected an existing intake directory directly under work/")
     expected = {}
     for spec in specs:
         if not re.fullmatch(r"[0-9]{5}:[12]", spec) or spec[:5] in expected:
@@ -42,6 +45,18 @@ def preflight(root, intake, specs, excluded_root):
             if not (func / f"{stem}_events.tsv").stat().st_size:
                 raise ValueError(f"{stem}: empty events file")
         print(f"Verified sub-{sub} ses-02: {len(runs[sub])} runs")
+    return runs
+
+
+def plan_batch(root, intake, specs, also, excluded_root):
+    runs = preflight(root, intake, specs, excluded_root)
+    if also:
+        directory, spec = also
+        extra = preflight(root, Path(directory), [spec], excluded_root)
+        if runs.keys() & extra.keys():
+            raise ValueError("Duplicate visit across intakes")
+        runs.update(extra)
+    print(f"Planned ses-02: {len(runs)} visits, {sum(map(len, runs.values()))} runs")
     return runs
 
 
@@ -100,6 +115,8 @@ def process(root, out, runs, excluded_root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Launch after preflight (default: preview)")
+    parser.add_argument("--also", nargs=2, metavar=("INTAKE", "SUBJECT:UGR_RUNS"),
+                        help="Include one independently verified single-visit intake")
     parser.add_argument("intake", type=Path)
     parser.add_argument("specs", nargs="+", metavar="SUBJECT:UGR_RUNS")
     args = parser.parse_args()
@@ -107,15 +124,13 @@ def main():
     os.environ["RF1_INCLUDE_SOURCE_EXCLUDED"] = "0"
     intake = args.intake.resolve()
     work = (PROJECT_ROOT / "work").resolve()
-    if intake.parent != work or not intake.is_dir():
-        parser.error("Expected an existing intake directory directly under work/")
     excluded_root = Path(os.environ.get("SOURCEDATA_EXCLUSIONS_ROOT", DEFAULT_EXCLUSIONS_ROOT))
     with (work / ".wave2-intake.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(1, "STOP: another Wave 2 intake or processing job is active.\n")
-        runs = preflight(PROJECT_ROOT, intake, args.specs, excluded_root)
+        runs = plan_batch(PROJECT_ROOT, intake, args.specs, args.also, excluded_root)
         if not args.apply:
             print("Preview only: no derivative jobs launched.")
             return
