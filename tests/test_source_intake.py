@@ -1,6 +1,9 @@
 import contextlib
 import io
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -76,6 +79,51 @@ class IntakeTests(unittest.TestCase):
             project, source, excluded, manifest = self.setup_tree(Path(d))
             with self.assertRaises(ValueError):
                 plan.collect(project, source, excluded / "missing", manifest)
+
+    def test_wave2_batch_limits_selection_and_continues_past_holds(self):
+        with tempfile.TemporaryDirectory() as d:
+            project, source, excluded, manifest = self.setup_tree(Path(d))
+            code = project / "code"
+            code.mkdir()
+            for name in ("run_wave2_intake.sh", "pipeline_common.sh", "plan_source_intake.py",
+                         "make_repair_runlists.py", "pipeline_utils.py", "participants.py", "source_layout.py"):
+                shutil.copy(plan.ROOT / "code" / name, code)
+            env = dict(os.environ, SOURCEDATA_ROOT=str(source), SOURCEDATA_EXCLUSIONS_ROOT=str(excluded),
+                       SUPPLEMENTAL_SOURCES_FILE=str(manifest))
+            if not shutil.which("flock"):
+                put(code / "flock", "#!/bin/sh\nexit 0\n")
+                (code / "flock").chmod(0o755)
+                env["PATH"] = str(code) + os.pathsep + env["PATH"]
+            for sub in ("10001", "10002", "10003", "10004", "10005"):
+                self.dicom(source, sub, "02")
+                put(project / f"bids/.heudiconv/{sub}/ses-01/info/dicominfo_ses-01.tsv")
+            (excluded / "Smith-SRA-10003").mkdir()
+            (project / "bids/sub-10004/ses-02").mkdir(parents=True)
+            put(code / "prepdata.sh", """echo "$@" >> calls
+if [[ $1 == --dry-run ]]; then echo 'Dry run: not converting'; exit 0; fi
+[[ $3 != 10001 ]] || exit 1
+mkdir -p "bids/sub-$3/ses-$4"
+""")
+            put(code / "check_bids.sh", 'test "$(cat "$2")" = 10002\n')
+            result = subprocess.run(["bash", "code/run_wave2_intake.sh", "--apply", "work/test",
+                                     "10001:2", "10002:1", "10003:2", "10004:2", "10006:2"],
+                                    cwd=project, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn("New BIDS visits verified: 1; held: 3", result.stdout, result)
+            self.assertEqual((project / "work/test/bids-passed.txt").read_text(), "10002\n")
+            self.assertEqual((project / "calls").read_text().splitlines(),
+                             [prefix + "--wave2-ugr-runs " + spec
+                              for spec in ("2 10001 02", "1 10002 02")
+                              for prefix in ("--dry-run ", "")])
+
+    def test_wave2_guard_refuses_overwrite_and_other_sessions(self):
+        script = str(plan.ROOT / "code/prepdata.sh")
+        for args in (["--overwrite", "10001", "02"], ["10001", "01"],
+                     ["--include-source-excluded", "10001", "02"]):
+            result = subprocess.run(["bash", script, "--wave2-ugr-runs", "1", *args],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Wave 2 intake requires", result.stderr)
 
     def test_cli_no_input_writes_and_private_paths_not_logged(self):
         with tempfile.TemporaryDirectory() as d:

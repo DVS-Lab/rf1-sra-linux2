@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: bash prepdata.sh [--dry-run] [--overwrite] [--include-source-excluded] SUBJECT SESSION
+Usage: bash prepdata.sh [--dry-run] [--overwrite] [--include-source-excluded] [--wave2-ugr-runs 1|2] SUBJECT SESSION
 
 Converts DICOMs and behavior to BIDS, defaces T1w data, shifts scans.tsv
 dates, validates the staged session, and stops. Run MRIQC separately.
@@ -18,8 +18,14 @@ rf1_load_config
 dry_run=0
 overwrite=0
 include_source_excluded=0
+wave2_ugr_runs=""
 while (($#)); do
   case "$1" in
+    --wave2-ugr-runs)
+      [[ "${2:-}" =~ ^[12]$ ]] || { usage; exit 2; }
+      wave2_ugr_runs="$2"
+      shift 2
+      ;;
     --dry-run)
       dry_run=1
       shift
@@ -57,6 +63,10 @@ fi
 
 sub="$1"
 ses="$2"
+if [[ -n "$wave2_ugr_runs" ]] && [[ "$ses" != 02 || "$overwrite" != 0 || "$include_source_excluded" != 0 ]]; then
+  echo "Wave 2 intake requires a new, non-excluded session 02." >&2
+  exit 2
+fi
 if [[ ! "$ses" =~ ^0[12]$ ]]; then
   echo "Session must be 01 or 02, got: $ses" >&2
   exit 2
@@ -144,6 +154,15 @@ done
 
 target_session="${bidsroot}/sub-${sub}/ses-${ses}"
 target_heudiconv="${bidsroot}/.heudiconv/${sub}/ses-${ses}"
+guard_new_visit() {
+  if [[ -e "$target_session" || -L "$target_session" || -e "$target_heudiconv" || -L "$target_heudiconv" || -d "$excluded_source" ]]; then
+    echo "STOP: session, conversion metadata or source exclusion already exists for sub-${sub} ses-${ses}" >&2
+    exit 1
+  fi
+}
+if [[ -n "$wave2_ugr_runs" ]]; then
+  guard_new_visit
+fi
 if [[ "$sub" == "11935" && "$ses" == "01" && -e "$target_session" ]]; then
   echo "Refusing reconversion over 11935: use the isolated reviewed-source repair runner." >&2
   exit 1
@@ -227,6 +246,11 @@ staged_dataset_description="${stage_root}/bids/dataset_description.json"
 target_dataset_description="${bidsroot}/dataset_description.json"
 rf1_require_dir "$staged_session"
 
+if [[ -n "$wave2_ugr_runs" ]]; then
+  # A truncated download can still produce a valid-looking subset of the visit.
+  python3 "${scriptdir}/check_wave2_stage.py" "$stage_root" "$sub" "$wave2_ugr_runs"
+fi
+
 # The reviewed task reassignment must also survive a conversion from scratch.
 if [[ "$sub" == "10668" && "$ses" == "01" ]]; then
   repair_python="${REPAIR_PYTHON:-${TOOLS_ROOT}/anaconda/tug87422/envs/tedana-26.0.3/bin/python}"
@@ -308,6 +332,19 @@ python3 "${scriptdir}/check_events.py" \
   --bids-root "${stage_root}/bids" \
   --review-tsv "$review_report"
 
+if [[ -n "$wave2_ugr_runs" ]]; then
+  guard_new_visit
+  rf1_require_file "$scans_tsv"
+  for staged_sidecar in "${stage_root}"/bids/task-*_events.json; do
+    [[ -f "$staged_sidecar" ]] || continue
+    current="${bidsroot}/$(basename "$staged_sidecar")"
+    if [[ -e "$current" ]] && ! cmp -s "$current" "$staged_sidecar"; then
+      echo "STOP: shared events sidecar differs: $current" >&2
+      exit 1
+    fi
+  done
+fi
+
 if [[ ! -f "$target_dataset_description" ]]; then
   if [[ -f "$staged_dataset_description" ]]; then
     cp "$staged_dataset_description" "$target_dataset_description"
@@ -323,10 +360,12 @@ fi
 
 for staged_sidecar in "${stage_root}"/bids/task-*_events.json; do
   [[ -f "$staged_sidecar" ]] || continue
+  [[ -n "$wave2_ugr_runs" && -e "${bidsroot}/$(basename "$staged_sidecar")" ]] && continue
   cp "$staged_sidecar" "${bidsroot}/$(basename "$staged_sidecar")"
 done
 
 if [[ -e "$target_session" ]]; then
+  ((overwrite)) || { echo "STOP: session appeared during staging" >&2; exit 1; }
   echo "Removing existing BIDS session immediately before installing staged output: $target_session"
   rf1_remove_tree_under "$bidsroot" "$target_session"
 fi
@@ -335,6 +374,7 @@ mv "$staged_session" "$target_session"
 
 if [[ -d "$staged_heudiconv" ]]; then
   if [[ -e "$target_heudiconv" ]]; then
+    [[ -z "$wave2_ugr_runs" ]] || { echo "STOP: conversion metadata appeared during staging" >&2; exit 1; }
     echo "Removing existing HeuDiConv metadata immediately before installing staged metadata: $target_heudiconv"
     rf1_remove_tree_under "${bidsroot}/.heudiconv" "$target_heudiconv"
   fi

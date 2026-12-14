@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 import audit_duplicate_task_series as audit
+import check_wave2_stage as wave2
 
 
 def episode(first=23, label="SocialDoors_face", volumes=872, norm=False):
@@ -42,6 +43,61 @@ def save(root, rows, subject="11935", session="01", mapping=None):
     (folder / "conversion.auto.txt").write_text(repr(mapping))
     (root / f"bids/sub-{subject}/ses-{session}").mkdir(parents=True)
     return table
+
+
+class Wave2StageTests(unittest.TestCase):
+    def staged(self, ugr_runs, duplicate=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        rows = episode() + episode(27, "SocialDoors_doors")
+        runs = ["socialdoors_run-1", "doors_run-1"]
+        for i in range(ugr_runs):
+            rows.extend(episode(31 + 4 * i, "UGR", 960))
+            runs.append(f"ugr_run-{i+1}")
+        if duplicate:
+            rows.extend(episode(40))
+        save(root, rows, "10001", "02")
+        func = root / "bids/sub-10001/ses-02/func"
+        func.mkdir()
+        for run in runs:
+            for echo in range(1, 5):
+                for part in ("mag", "phase"):
+                    for ext in ("nii.gz", "json"):
+                        name = f"sub-10001_ses-02_task-{run}_echo-{echo}_part-{part}_bold.{ext}"
+                        (func / name).write_bytes(b"{}")
+        return root
+
+    def test_expected_one_or_two_ugr(self):
+        for n in (1, 2):
+            with self.subTest(n=n), redirect_stdout(io.StringIO()):
+                root = self.staged(n)
+                wave2.check_stage(root, "10001", n)
+                with self.assertRaisesRegex(ValueError, "BOLD mismatch"):
+                    wave2.check_images(root, "10001", 3 - n)
+
+    def test_missing_echo_and_empty_sidecar(self):
+        root = self.staged(2)
+        next(root.rglob("*phase_bold.json")).write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            wave2.check_images(root, "10001", 2)
+        next(root.rglob("*phase_bold.nii.gz")).unlink()
+        with self.assertRaisesRegex(ValueError, "BOLD mismatch"):
+            wave2.check_images(root, "10001", 2)
+
+    def test_overwritten_faces_match_is_held(self):
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "task-series"):
+            wave2.check_stage(self.staged(2, duplicate=True), "10001", 2)
+
+    def test_truncated_ugr_not_hidden_by_one_good_run(self):
+        root = self.staged(1)
+        table = next(root.rglob("dicominfo_ses-02.tsv"))
+        with table.open("a", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            for row in episode(40, "UGR", 240):
+                writer.writerow(vars(row).values())
+        with self.assertRaisesRegex(ValueError, "nonstandard UGR"):
+            wave2.check_stage(root, "10001", 1)
 
 
 class DuplicateSeriesTests(unittest.TestCase):

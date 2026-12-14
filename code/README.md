@@ -185,6 +185,23 @@ Each entry uses the same fields so operators can scan quickly.
 - Checker: `python3 participants.py check`; called by `check_bids.sh` for the requested list.
 - Notes: Session 02 preserves baseline age. Conflicts stop; unknown values remain missing. No QA-based exclusions. See [logged recovery and downstream acceptance](../qc/participants/README.md).
 
+### `run_wave2_intake.sh`
+
+From the project root, use `bash code/run_wave2_intake.sh work/NEW_NAME SUBJECT:2 ...`
+to refresh source intake and preview **only** the named new ses-02 visits.
+The suffix specifies the expected number of UGR runs, not the session number.
+Use `:1` only for a visit expected to have UGR run 1 alone. Both Doors and
+Social Doors are required. Confirm the download has finished and the private
+behavior checkout is current. Do not run another conversion at the same time.
+
+Add `--apply` before a fresh work directory to preview and then convert. New
+visits are checked for expected BOLD files, task-series conflicts and events
+before installation. Existing visits are skipped, not revalidated. Holds return
+nonzero after attempting the other visits. Inspect each held subject's log under
+the work directory; never overwrite a visit that failed only the post-check.
+`bids-passed.txt` lists only newly installed visits that passed `check_bids.sh`
+in this invocation. No derivative processing, exclusions or QC changes.
+
 ### `plan_source_intake.py`
 
 - Purpose: Quick read-only discovery of newly downloaded session candidates before choosing exact prepdata subject/session commands.
