@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: bash run_fmriprep.sh [--sublist FILE] [--jobs N] [--dry-run] [--overwrite]
+Usage: bash run_fmriprep.sh [--sublist FILE] [--jobs N] [--wave2-func] [--dry-run] [--overwrite]
 USAGE
 }
 
@@ -16,9 +16,14 @@ sublist="$BATCH_SUBLIST"
 max_jobs=2
 dry_run=0
 overwrite=0
+wave2_func=0
 
 while (($#)); do
   case "$1" in
+    --wave2-func)
+      wave2_func=1
+      shift
+      ;;
     --sublist)
       sublist="$2"
       shift 2
@@ -70,6 +75,7 @@ echo "Using subject list: $sublist"
 echo "fMRIPrep resource plan: up to ${max_jobs} subject job(s); each gets --nprocs ${FMRIPREP_NPROCS}, --omp-nthreads ${FMRIPREP_OMP_NTHREADS}, --mem ${FMRIPREP_MEM_MB} MB"
 
 args=()
+((wave2_func)) && args+=(--wave2-func)
 ((dry_run)) && args+=(--dry-run)
 ((overwrite)) && args+=(--overwrite)
 

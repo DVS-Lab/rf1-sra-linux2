@@ -23,6 +23,7 @@ def apply_update(json_path: Path, intended_for: list[str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", choices=("01", "02"), help="Limit updates to one visit.")
     parser.add_argument(
         "--bids-root",
         type=Path,
@@ -56,6 +57,8 @@ def main() -> int:
     skipped = 0
     for update in updates:
         rel = update.json_path.relative_to(bids_root)
+        if args.session and rel.parts[1] != f"ses-{args.session}":
+            continue
         if update.reason:
             print(f"SKIP {rel}: {update.reason}")
             skipped += 1

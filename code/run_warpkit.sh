@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: bash run_warpkit.sh [--sublist FILE] [--jobs N] [--dry-run] [--overwrite]
+Usage: bash run_warpkit.sh [--sublist FILE] [--session 01|02] [--jobs N] [--dry-run] [--overwrite]
 USAGE
 }
 
@@ -13,6 +13,7 @@ source "${scriptdir}/pipeline_common.sh"
 rf1_load_config
 
 sublist="$BATCH_SUBLIST"
+sessions=(01 02)
 max_jobs=8
 dry_run=0
 overwrite=0
@@ -25,6 +26,11 @@ warpkit_cmd_name="${WARPKIT_CMD:-wk-medic}"
 
 while (($#)); do
   case "$1" in
+    --session)
+      [[ "${2:-}" =~ ^0[12]$ ]] || { usage; exit 2; }
+      sessions=("$2")
+      shift 2
+      ;;
     --sublist)
       sublist="$2"
       shift 2
@@ -57,15 +63,15 @@ rf1_require_file "${SCRIPT_DIR}/warpkit.sh"
 echo "Using subject list: $sublist"
 echo "Warpkit job plan: up to ${max_jobs} subject/session/task/run job(s); backend ${warpkit_backend}; command ${warpkit_cmd_name}; WarpKit n_cpus ${warpkit_n_cpus}; OMP threads per job ${omp_threads}; Julia threads ${julia_threads}; Julia GC threads ${julia_gc_threads}"
 
-args=()
-((dry_run)) && args+=(--dry-run)
-((overwrite)) && args+=(--overwrite)
+worker=(bash "${SCRIPT_DIR}/warpkit.sh")
+((dry_run)) && worker+=(--dry-run)
+((overwrite)) && worker+=(--overwrite)
 
 pids=()
 for reuse_pass in normal reuse; do
   echo "Starting WarpKit ${reuse_pass} pass."
   while IFS= read -r sub; do
-    for ses in 01 02; do
+    for ses in "${sessions[@]}"; do
       if [[ "$ses" == "01" ]]; then
         tasks=(ugr trust sharedreward doors socialdoors)
       else
@@ -75,6 +81,14 @@ for reuse_pass in normal reuse; do
         runs=(1 2)
         [[ "$task" == "doors" || "$task" == "socialdoors" ]] && runs=(1)
         for run in "${runs[@]}"; do
+          if ((${#sessions[@]} == 1)); then
+            func="$PROJECT_ROOT/bids/sub-$sub/ses-$ses/func"
+            stem="sub-${sub}_ses-${ses}_task-${task}_run-${run}"
+            # A short visit may have no second UGR acquisition at all.
+            if ! compgen -G "$func/${stem}_*_bold.nii.gz" >/dev/null; then
+              continue
+            fi
+          fi
           is_reuse=0
           if rf1_warpkit_reuse_spec "$sub" "$ses" "$task" "$run" >/dev/null; then
             is_reuse=1
@@ -95,13 +109,15 @@ for reuse_pass in normal reuse; do
           WARPKIT_BACKEND="$warpkit_backend" \
           WARPKIT_CMD="$warpkit_cmd_name" \
           WARPKIT_N_CPUS="$warpkit_n_cpus" \
-            bash "${SCRIPT_DIR}/warpkit.sh" "${args[@]}" "$sub" "$ses" "$task" "$run" &
+            "${worker[@]}" "$sub" "$ses" "$task" "$run" &
           pids+=("$!")
         done
       done
     done
   done < <(rf1_read_subjects "$sublist")
 
-  rf1_wait_all "${pids[@]}"
+  if ((${#pids[@]})); then
+    rf1_wait_all "${pids[@]}"
+  fi
   pids=()
 done

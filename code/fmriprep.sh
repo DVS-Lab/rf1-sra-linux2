@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: bash fmriprep.sh [--dry-run] [--overwrite] SUBJECT
+Usage: bash fmriprep.sh [--dry-run] [--overwrite] [--wave2-func] SUBJECT
 USAGE
 }
 
@@ -14,8 +14,13 @@ rf1_load_config
 
 dry_run=0
 overwrite=0
+wave2_func=0
 while (($#)); do
   case "$1" in
+    --wave2-func)
+      wave2_func=1
+      shift
+      ;;
     --dry-run)
       dry_run=1
       shift
@@ -60,6 +65,14 @@ IFS=' ' read -r -a output_spaces <<< "$FMRIPREP_OUTPUT_SPACES"
 lock_acquired=0
 
 bids_subject_dir="${bidsdir}/sub-${sub}"
+filter_file=fmriprep_config.json
+if ((wave2_func)); then
+  filter_file=fmriprep_wave2_func.json
+  rf1_require_file "$scriptdir/$filter_file"
+  rf1_require_dir "$bids_subject_dir/ses-02/func"
+  # Use a separate workflow cache; anatomical inputs remain subject-wide.
+  scratchdir="${scratchdir}-wave2-func"
+fi
 if [[ ! -d "$bids_subject_dir" ]]; then
   if ((dry_run)); then
     echo "SKIP BIDS subject not found: $bids_subject_dir"
@@ -121,7 +134,7 @@ cmd=(
   --me-output-echos
   --output-spaces "${output_spaces[@]}"
   --cifti-output "$FMRIPREP_CIFTI_DENSITY"
-  --bids-filter-file /base/code/fmriprep_config.json
+  --bids-filter-file "/base/code/$filter_file"
   --skip-bids-validation
   --fs-license-file /opts/fs_license.txt
   --fs-subjects-dir /base/derivatives/freesurfer

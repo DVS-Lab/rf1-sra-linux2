@@ -202,6 +202,28 @@ the work directory; never overwrite a visit that failed only the post-check.
 `bids-passed.txt` lists only newly installed visits that passed `check_bids.sh`
 in this invocation. No derivative processing, exclusions or QC changes.
 
+### `run_wave2_processing.py`
+
+Run from the project root with the Linux2 Python that includes NiBabel. Use
+the **same** intake directory and only the verified visits with their original
+UGR counts. Example for the December 14 intake (preview; add `--apply` to launch):
+
+```bash
+umask 0000
+/ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python -u code/run_wave2_processing.py \
+  work/wave2-intake-20261214-112353 11085:2 11177:1 11192:2 11201:2
+```
+
+The roster must exactly match `bids-passed.txt`. Check current source exclusions,
+inventory, echoes, sidecars and events before launch. Processing uses ses-02
+WarpKit (four jobs), IntendedFor, MRIQC (one visit at a time), then fMRIPrep
+(two subjects). `--wave2-func` restricts BOLD and SBRefs to ses-02 while keeping
+anatomy available; shared subject reports/anatomical derivatives may be updated.
+Standard read-only checks still inspect both visits. Verify all four new echoes,
+MNI BOLD and confound lengths per run. No overwrite option, TEDANA, QC refresh
+or eligibility changes. A prerequisite failure stops the queue; inspect the
+new `processing-*/wave2_missing-paths.tsv` under the intake directory.
+
 ### `plan_source_intake.py`
 
 - Purpose: Quick read-only discovery of newly downloaded session candidates before choosing exact prepdata subject/session commands.
