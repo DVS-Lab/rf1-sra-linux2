@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from source_layout import primary_source_dir
+
 from pipeline_utils import (
     WarpkitReuseSpec,
     collect_intended_for_updates,
@@ -69,11 +71,8 @@ def write_subject_list(path: Path, subjects: set[str]) -> None:
 
 
 def source_scan_dir(source_root: Path, folder_sub: str) -> Path:
-    if folder_sub == "11891":
-        return source_root / "11891" / "Smith-SRA-11891" / "Smith-SRA-11891" / "scans"
-    if folder_sub == "12018":
-        return source_root / "Smith-SRA-12018" / "Smith-SRA-" / "scans"
-    return source_root / f"Smith-SRA-{folder_sub}" / f"Smith-SRA-{folder_sub}" / "scans"
+    session = "02" if folder_sub.endswith("-2") else "01"
+    return primary_source_dir(source_root, folder_sub.removesuffix("-2"), session) / "scans"
 
 
 def source_has_dicoms(source_root: Path, folder_sub: str) -> bool:

@@ -8,12 +8,18 @@ rf1_load_config
 cd "$PROJECT_ROOT"
 
 apply=0
+queue=0
 if [[ "${1:-}" == --apply ]]; then
   apply=1
   shift
 fi
+if [[ "${1:-}" == --queue ]]; then
+  ((apply && $# == 3)) || { echo "--queue requires --apply and exactly one visit" >&2; exit 2; }
+  queue=1
+  shift
+fi
 if (($# < 2)) || [[ ! "$1" =~ ^work/[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
-  echo "Usage: bash code/run_wave2_intake.sh [--apply] work/NEW_DIRECTORY SUBJECT:UGR_RUNS [...]" >&2
+  echo "Usage: bash code/run_wave2_intake.sh [--apply [--queue]] work/NEW_DIRECTORY SUBJECT:UGR_RUNS [...]" >&2
   exit 2
 fi
 out="$1"
@@ -30,8 +36,12 @@ for spec in "$@"; do
 done
 
 mkdir -p work
+exec 8>>work/.wave2-stage.lock
+flock -n 8 || { echo "Another Wave 2 intake is staging." >&2; exit 1; }
 exec 9>>work/.wave2-intake.lock
-flock -n 9 || { echo "Another Wave 2 intake is active." >&2; exit 1; }
+if ((!queue)); then
+  flock -n 9 || { echo "Another Wave 2 intake or processing job is active." >&2; exit 1; }
+fi
 python3 code/plan_source_intake.py --private-dir "$out" \
   --source-root "$SOURCEDATA_ROOT" --exclusions-root "$SOURCEDATA_EXCLUSIONS_ROOT" \
   --manifest "$SUPPLEMENTAL_SOURCES_FILE"
@@ -59,15 +69,17 @@ for spec in "$@"; do
   if ! bash code/prepdata.sh --dry-run "${args[@]}" >"$log" 2>&1 ||
      ! grep -q '^Dry run: not converting' "$log"; then
     echo "HOLD $sub ses-02: preview did not reach conversion"
+    grep '^STOP: 11128 ' "$log" || true
   elif ((!apply)); then
     echo "PREVIEW PASSED $sub ses-02; no conversion requested"
     continue
-  elif ! bash code/prepdata.sh "${args[@]}" >>"$log" 2>&1; then
+  elif ! RF1_QUEUE_INSTALL="$queue" bash code/prepdata.sh "${args[@]}" >>"$log" 2>&1; then
     echo "HOLD $sub ses-02: prepdata failed; inspect $log before retrying"
-    grep -E '^STOP: (BOLD mismatch:|Review staged task-series|Staged acquisition inventory|Missing or empty:)|^REVIEW REQUIRED sub-[0-9]+_ses-02_.*: source_missing$' "$log" || true
+    grep -E '^STOP: (11128|BOLD mismatch:|Review staged task-series|Staged acquisition inventory|Missing or empty:)|^REVIEW REQUIRED sub-[0-9]+_ses-02_.*: source_missing$' "$log" || true
   elif [[ ! -d "bids/sub-$sub/ses-02" ]]; then
     echo "HOLD $sub ses-02: no installed session"
   else
+    grep -E '^11128 (TIMING|MAPPING) PASSED:|^Wave 2 (waiting|install lock)' "$log" | sort -u || true
     printf '%s\n' "$sub" > "$out/$sub.txt"
     if bash code/check_bids.sh --sublist "$out/$sub.txt" >>"$log" 2>&1; then
       printf '%s\n' "$sub" >> "$out/bids-passed.txt"

@@ -52,6 +52,8 @@ def collect(project, source, excluded_root, manifest):
         match = re.fullmatch(r"Smith-SRA-(\d{5})(-2)?", folder.name)
         if folder.name == "11891":
             sub, ses = "11891", "01"
+        elif folder.name == "SMITH-SRA-11128-2":
+            sub, ses = "11128", "02"
         elif match:
             sub, ses = match[1], "02" if match[2] else "01"
         else:

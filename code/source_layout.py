@@ -139,6 +139,21 @@ def primary_source_dir(source_root: Path, subject: str, session: str) -> Path:
         return source_root / "11891" / "Smith-SRA-11891" / "Smith-SRA-11891"
     if session == "01" and subject == "12018":
         return source_root / "Smith-SRA-12018" / "Smith-SRA-"
+    if (subject, session) == ("11128", "02"):
+        # The December download used SMITH at the outer level. Resolve each
+        # level independently, never choosing between two potential exports.
+        path = source_root
+        label = "Smith-SRA-11128-2"
+        for _ in range(2):
+            if not path.is_dir():
+                path = path / label
+                continue
+            matches = [p for p in path.iterdir() if p.name.casefold() == label.casefold()]
+            if len(matches) > 1 or any(p.is_symlink() or p.name not in (label, label.upper())
+                                       for p in matches):
+                raise ValueError("Ambiguous or unsupported 11128 Wave 2 source layout")
+            path = matches[0] if matches else path / label
+        return path
     folder_subject = subject if session == "01" else f"{subject}-2"
     return source_root / f"Smith-SRA-{folder_subject}" / f"Smith-SRA-{folder_subject}"
 
@@ -201,6 +216,10 @@ def prepare_merged_source(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    primary = subparsers.add_parser("primary")
+    primary.add_argument("source_root", type=Path)
+    primary.add_argument("subject")
+    primary.add_argument("session", choices=("01", "02"))
     for command in ("count", "requirements", "prepare"):
         child = subparsers.add_parser(command)
         child.add_argument("--manifest", type=Path, required=True)
@@ -215,6 +234,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "primary":
+            print(primary_source_dir(args.source_root, args.subject, args.session))
+            return 0
         specs = load_supplemental_sources(args.manifest)
         matching = supplemental_sources_for(specs, args.subject, args.session)
         if args.command == "count":

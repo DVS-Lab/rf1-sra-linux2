@@ -54,6 +54,8 @@ source_has_dicoms() {
     subdir="${SOURCEDATA_ROOT}/11891/Smith-SRA-11891/Smith-SRA-11891"
   elif [[ "$folder_sub" == "12018" ]]; then
     subdir="${SOURCEDATA_ROOT}/Smith-SRA-12018/Smith-SRA-"
+  elif [[ "$folder_sub" == "11128-2" ]]; then
+    subdir="$(python3 "${scriptdir}/source_layout.py" primary "$SOURCEDATA_ROOT" 11128 02)" || exit 1
   else
     subdir="${SOURCEDATA_ROOT}/Smith-SRA-${folder_sub}/Smith-SRA-${folder_sub}"
   fi

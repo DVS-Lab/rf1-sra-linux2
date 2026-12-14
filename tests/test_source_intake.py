@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -124,6 +126,77 @@ mkdir -p "bids/sub-$3/ses-$4"
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn("Wave 2 intake requires", result.stderr)
+
+    def test_queued_case_variant_stages_but_waits_to_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            project, source, excluded, manifest = self.setup_tree(root)
+            code = project / "code"
+            code.mkdir()
+            for name in ("prepdata.sh", "run_wave2_intake.sh", "pipeline_common.sh",
+                         "source_layout.py", "plan_source_intake.py", "pipeline_utils.py",
+                         "make_repair_runlists.py", "participants.py"):
+                shutil.copy(plan.ROOT / "code" / name, code)
+            put(source / "SMITH-SRA-11128-2/Smith-SRA-11128-2/scans/1-test/x/DICOM/files/a.dcm")
+            put(project / "bids/.heudiconv/11128/ses-01/info/dicominfo_ses-01.tsv")
+            put(code / "verify_11128.py", 'print("verified")')
+            for stub in ("check_events", "convert_behavior", "check_wave2_stage", "shiftdates", "heuristics_XA30"):
+                put(code / f"{stub}.py")
+            put(code / "check_bids.sh", 'test -d bids/sub-11128/ses-02\n')
+            # Supply only a scratch fake image path and stub external tools.
+            put(root / "tools/heudiconv-1.4.0.sif")
+            common = code / "pipeline_common.sh"
+            common.write_text(common.read_text().replace('TOOLS_ROOT="/ZPOOL/data/tools"', f'TOOLS_ROOT="{root}/tools"'))
+            (code / "participants.py").rename(code / "participants_real.py")
+            put(code / "participants.py", "from participants_real import exclusions\n")
+            put(code / "flock", """#!/usr/bin/env python3
+import fcntl, sys
+fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | (fcntl.LOCK_NB if '-n' in sys.argv else 0))
+""")
+            put(code / "date", "#!/bin/sh\necho 1\n")
+            put(code / "apptainer", """#!/bin/bash
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    *:/out) stage="${arg%:/out}";;
+    /sourcedata/*) echo "$arg" > template;;
+  esac
+done
+mkdir -p "$stage/bids/sub-11128/ses-02" "$stage/bids/.heudiconv/11128/ses-02"
+touch "$stage/bids/sub-11128/ses-02/sub-11128_ses-02_scans.tsv"
+""")
+            for stub in ("flock", "apptainer", "date"):
+                (code / stub).chmod(0o755)
+            env = dict(os.environ, PATH=f"{code}:{os.environ['PATH']}", SOURCEDATA_ROOT=str(source),
+                       BEHAVIOR_ROOT=d, REPAIR_PYTHON=sys.executable, SCRATCH_ROOT=d,
+                       SOURCEDATA_EXCLUSIONS_ROOT=str(excluded), SUPPLEMENTAL_SOURCES_FILE=str(manifest))
+            live = root / "live"
+            (live / "work").mkdir(parents=True)
+            (project / "bids").rename(live / "bids")
+            (project / "bids").symlink_to(live / "bids", target_is_directory=True)
+            (project / "work").symlink_to(live / "work", target_is_directory=True)
+            log = project / "work/test/11128.log"
+            with (live / "work/.wave2-intake.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                proc = subprocess.Popen(["bash", "code/run_wave2_intake.sh", "--apply", "--queue",
+                                         "work/test", "11128:2"], cwd=project, env=env,
+                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                try:
+                    for _ in range(400):
+                        if proc.poll() is not None or (log.exists() and "waiting for exclusive" in log.read_text()):
+                            break
+                        time.sleep(.05)
+                    waiting = proc.poll() is None and log.exists() and "waiting for exclusive" in log.read_text()
+                    installed = (project / "bids/sub-11128/ses-02").exists()
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    output = proc.communicate(timeout=20)[0]
+            self.assertTrue(waiting, output + (log.read_text() if log.exists() else ""))
+            self.assertFalse(installed)
+            self.assertEqual(proc.returncode, 0, output + log.read_text())
+            self.assertEqual((project / "template").read_text().strip(),
+                             "/sourcedata/SMITH-SRA-{subject}-2/Smith-SRA-{subject}-2/scans/*/*/DICOM/files/*.dcm")
+            self.assertEqual((live / "work/test/bids-passed.txt").read_text(), "11128\n")
 
     def test_cli_no_input_writes_and_private_paths_not_logged(self):
         with tempfile.TemporaryDirectory() as d:

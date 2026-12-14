@@ -202,6 +202,25 @@ the work directory; never overwrite a visit that failed only the post-check.
 `bids-passed.txt` lists only newly installed visits that passed `check_bids.sh`
 in this invocation. No derivative processing, exclusions or QC changes.
 
+For one new visit while a separate `run_wave2_processing.py` batch owns the
+production lock, use `--apply --queue` with **one** ID in a separate intake.
+The extra intake lock prevents concurrent staging. Conversion and event checks
+run in scratch; installation waits on the same `work/.wave2-intake.lock` used by
+the active batch, then rechecks exclusions, target absence and shared sidecars.
+Do not remove either lock file. The waiting message in the subject log is normal.
+The existing processing batch does not pick up the new ID.
+
+December 14: `SMITH-SRA-11128-2` was the only newly unmatched folder. Linux2
+expects `Smith-SRA-#####-2`. Preserve the original export. The source resolver
+accepts this spelling **only** for 11128 ses-02, checks both directory levels,
+and rejects multiple candidates. `verify_11128.py` compares DICOM series times
+to the four completed behavioral triggers using the 10964 relative-clock test,
+then checks converted series numbers including phase and SBRefs. The filename
+alone is not evidence of a successful match. For a live checkout, extract the
+reviewed Git snapshot's `code/` to a fresh scratch project and link its `bids`
+and `work` to production; do not change the live checkout or use a separate
+lock directory. Record only the outer run log, not source headers or timestamps.
+
 ### `run_wave2_processing.py`
 
 Run from the project root with the Linux2 Python that includes NiBabel. Use

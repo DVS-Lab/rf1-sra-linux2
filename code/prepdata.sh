@@ -106,6 +106,14 @@ elif [[ "$ses" == "01" && "$sub" == "12018" ]]; then
   subdir="${SOURCEDATA_ROOT}/Smith-SRA-12018/Smith-SRA-"
   dicom_template="/sourcedata/Smith-SRA-{subject}/Smith-SRA-/scans/*/*/DICOM/files/*.dcm"
   echo "Using preserved malformed source layout for sub-${sub} ses-${ses}: $subdir"
+elif [[ "$folder_sub" == "11128-2" ]]; then
+  subdir="$(python3 "$scriptdir/source_layout.py" primary "$SOURCEDATA_ROOT" 11128 02)"
+  rel="${subdir#"${SOURCEDATA_ROOT%/}"/}"
+  placeholder='{subject}'
+  dicom_template="/sourcedata/${rel//11128/$placeholder}/scans/*/*/DICOM/files/*.dcm"
+  verify_11128=("${REPAIR_PYTHON:-${TOOLS_ROOT}/anaconda/tug87422/envs/tedana-26.0.3/bin/python}"
+    "$scriptdir/verify_11128.py" "$SOURCEDATA_ROOT" "$BEHAVIOR_ROOT")
+  "${verify_11128[@]}"
 else
   subdir="${SOURCEDATA_ROOT}/Smith-SRA-${folder_sub}/Smith-SRA-${folder_sub}"
 fi
@@ -192,7 +200,6 @@ supplement_count="$(python3 "${scriptdir}/source_layout.py" count \
   --manifest "$SUPPLEMENTAL_SOURCES_FILE" \
   --subject "$sub" \
   --session "$ses")"
-heudiconv_grouping=()
 supplemental_requirements=""
 if ((supplement_count > 0)); then
   layout_cmd=(
@@ -205,7 +212,6 @@ if ((supplement_count > 0)); then
   ((!dry_run)) && layout_cmd+=(--output-root "$stage_root")
   dicom_template="$("${layout_cmd[@]}")"
   echo "Using ${supplement_count} reviewed supplemental DICOM source(s) for sub-${sub} ses-${ses}."
-  heudiconv_grouping=(--grouping custom)
   supplemental_requirements="$(python3 "${scriptdir}/source_layout.py" requirements \
     --manifest "$SUPPLEMENTAL_SOURCES_FILE" \
     --subject "$sub" \
@@ -224,7 +230,11 @@ cmd=(
   -f "/project/code/${heuristic_name}"
   -s "$sub"
   -ss "$ses"
-  "${heudiconv_grouping[@]}"
+)
+if ((supplement_count > 0)); then
+  cmd+=(--grouping custom)
+fi
+cmd+=(
   -c dcm2niix
   -b --minmeta --overwrite
 )
@@ -249,6 +259,9 @@ rf1_require_dir "$staged_session"
 if [[ -n "$wave2_ugr_runs" ]]; then
   # A truncated download can still produce a valid-looking subset of the visit.
   python3 "${scriptdir}/check_wave2_stage.py" "$stage_root" "$sub" "$wave2_ugr_runs"
+fi
+if [[ "$folder_sub" == "11128-2" ]]; then
+  "${verify_11128[@]}" --stage "$stage_root"
 fi
 
 # The reviewed task reassignment must also survive a conversion from scratch.
@@ -333,6 +346,18 @@ python3 "${scriptdir}/check_events.py" \
   --review-tsv "$review_report"
 
 if [[ -n "$wave2_ugr_runs" ]]; then
+  if [[ "${RF1_QUEUE_INSTALL:-0}" == 1 ]]; then
+    # The intake parent keeps the same open file description through check_bids.
+    python3 - "$PROJECT_ROOT/work/.wave2-intake.lock" <<'PY'
+import fcntl, os, sys
+if not os.path.samestat(os.fstat(9), os.stat(sys.argv[1])):
+    sys.exit("STOP: missing shared intake lock descriptor")
+print("Wave 2 waiting for exclusive install lock; staged checks passed.", flush=True)
+fcntl.flock(9, fcntl.LOCK_EX)
+PY
+    echo "Wave 2 install lock acquired; rechecking session and exclusions."
+    rf1_require_dir "$SOURCEDATA_EXCLUSIONS_ROOT"
+  fi
   guard_new_visit
   rf1_require_file "$scans_tsv"
   for staged_sidecar in "${stage_root}"/bids/task-*_events.json; do
