@@ -41,13 +41,16 @@ def blob_id(data, algorithm):
     return hashlib.new(algorithm, b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
 
 
-def snapshot(root, base, remote):
+def snapshot(root, base, remote, record=None):
     folder = root / 'logs/records'
     if folder.resolve() != folder:
         raise ValueError('logs/records cannot contain a directory symlink')
+    if record is not None and not RECORD.fullmatch(record):
+        raise ValueError('--record must be a timestamped record filename, not a path')
     algorithm = text(root, 'rev-parse', '--show-object-format')
     result = {}
-    for path in sorted(folder.glob('*')):
+    paths = [folder / record] if record is not None else sorted(folder.glob('*'))
+    for path in paths:
         if not RECORD.fullmatch(path.name):
             continue
         if path.is_symlink() or not path.is_file():
@@ -64,6 +67,8 @@ def snapshot(root, base, remote):
             continue
         if old and old[1:] == ('blob', oid):
             # A stale local copy must not revert a newer remote record/deletion.
+            if record is not None:
+                raise ValueError(f'Remote record changed or deleted; refusing to republish: {name}')
             continue
         if old:
             raise ValueError(f'Existing record edited locally; append-only upload refuses: {name}')
@@ -82,7 +87,7 @@ def unchanged(root, head, records):
             raise ValueError(f'Run record changed during upload: {name}')
 
 
-def publish(project, dry_run=False):
+def publish(project, dry_run=False, *, record=None):
     root = Path(text(project, 'rev-parse', '--show-toplevel')).resolve()
     head = text(root, 'rev-parse', 'HEAD')
     private_ref = 'refs/rf1-log-upload/' + uuid.uuid4().hex
@@ -96,9 +101,12 @@ def publish(project, dry_run=False):
     try:
         tip = fetch()
         base = tree_records(root, text(root, 'merge-base', head, tip))
-        records = snapshot(root, base, tree_records(root, tip))
+        records = snapshot(root, base, tree_records(root, tip), record)
         if not records:
-            print('ALREADY PUBLISHED: no new run records to upload; checkout unchanged')
+            if record is not None:
+                print(f'ALREADY PUBLISHED: {record} matches origin/main at {tip[:12]}')
+            else:
+                print('No new run records to upload; checkout unchanged. This does not verify execution.')
             return
         print(f'New run records: {len(records)}', flush=True)
         for name in records:
@@ -150,9 +158,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=Path.cwd())
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--record', help='Only publish this filename under logs/records/')
     args = parser.parse_args()
     try:
-        publish(args.project, args.dry_run)
+        publish(args.project, args.dry_run, record=args.record)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f'STOPPED: {exc}')
         return 1

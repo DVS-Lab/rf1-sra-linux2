@@ -21,6 +21,20 @@ advance the local branch, or alter the real Git index or any working file.
 It preserves `umask 0000`. A dry run fetches remote state but makes no commit
 or push. Temporary refs/indexes are removed when it exits.
 
+## Automatic publication
+
+From an updated checkout, use `bash code/run_logged.sh --publish --label LABEL -- COMMAND ...`
+for a shareable run. Only that record is uploaded. Local-only logging remains
+the default for commands that may contain sensitive information. Wrap setup in
+the logged command as well: an error before the logger starts leaves no record.
+For the Wave 2 EV command, see [the runbook](../code/README.md#prepare_wave2_evspy).
+
+The wrapper attempts publication after a normal command/check exit, including
+nonzero exits. An upload failure prints a single-record retry command. It
+returns nonzero even when processing succeeded, and preserves a nonzero
+processing exit if both failed. An interrupted process may leave only a raw
+log. A published record confirms transport, not successful processing.
+
 ## One-Time Installation
 
 Use the published commit below. Fetch/archive does not update tracked code.
@@ -45,8 +59,10 @@ umask 0000
 python3 work/log-upload-tools/code/publish_run_logs.py --project "$PWD"
 ```
 
-Add `--dry-run` to preview. `PUBLISHED ...` or `ALREADY PUBLISHED ...` confirms
-the upload. A failed upload retains every local log; retry the same command.
+Add `--dry-run` to preview. Add `--record FILENAME` (basename only) to publish
+or verify one specific record. A generic "no new run records" message does
+not establish that any particular run started or finished.
+A failed upload retains every local log; retry the same command.
 If a server rejects publication for permissions or policy reasons,
 the error is reported rather than bypassed. Normal Git author identity and
 remote authentication are used. Review records before sharing them; do not

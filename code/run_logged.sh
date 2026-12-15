@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: bash run_logged.sh [--label LABEL] [--include-full-log] -- COMMAND [ARGS...] [--check CHECK_COMMAND [ARGS...]]
+Usage: bash run_logged.sh [--label LABEL] [--include-full-log] [--publish] -- COMMAND [ARGS...] [--check CHECK_COMMAND [ARGS...]]
 
 Runs COMMAND, writes one timestamped raw log under ignored logs/runs/, and
 writes one compact Git-trackable record under logs/records/.
@@ -11,6 +11,8 @@ writes one compact Git-trackable record under logs/records/.
 The -- marker means run_logged.sh options stop there and the real command
 starts after it. The optional --check marker starts a checker command that runs
 only after COMMAND exits 0.
+--publish uploads just this record to origin/main, including failed runs.
+Use only for commands whose arguments and recorded output are shareable.
 USAGE
 }
 
@@ -21,6 +23,7 @@ rf1_load_config
 
 label=""
 include_full_log=0
+publish=0
 while (($#)); do
   case "$1" in
     --label)
@@ -29,6 +32,10 @@ while (($#)); do
       ;;
     --include-full-log)
       include_full_log=1
+      shift
+      ;;
+    --publish)
+      publish=1
       shift
       ;;
     --)
@@ -232,4 +239,11 @@ fi
 } > "$record"
 
 echo "Run record saved: $record"
+if ((publish)); then
+  if ! python3 "${scriptdir}/publish_run_logs.py" --project "$PROJECT_ROOT" --record "${record##*/}"; then
+    echo "PUBLISH FAILED: run exit $run_status; local record retained. Retry upload only:" >&2
+    printf 'python3 %q --project %q --record %q\n' "${scriptdir}/publish_run_logs.py" "$PROJECT_ROOT" "${record##*/}" >&2
+    if ((run_status == 0)); then exit 1; fi
+  fi
+fi
 exit "$run_status"

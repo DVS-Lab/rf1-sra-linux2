@@ -137,6 +137,9 @@ Each entry uses the same fields so operators can scan quickly.
 - Inputs: A command after `--`, and optionally a checker after `--check`.
 - Outputs: Ignored `logs/runs/*.log` plus tracked `logs/records/*.md`.
 - Typical command: `bash run_logged.sh --label fmriprep-check -- bash check_fmriprep.sh --sublist "$SUBLIST"`.
+- For shareable output, add `--publish` before `--` to upload only this run record
+  after the command/check finishes, including on failure. Put fallible setup
+  inside the logged command. Without this flag the logger stays local.
 - Checker: The optional command supplied after `--check`.
 - Notes: Use separate run and check records for long production stages when readability matters.
 
@@ -310,14 +313,10 @@ UGR and SocDoors checkouts alongside this repository:
 (
 set -euo pipefail
 umask 0000
-RC=0
-bash code/run_logged.sh --label "wave2-evs-$(date +%Y%m%d-%H%M%S)" --include-full-log -- \
+bash code/run_logged.sh --label "wave2-evs-$(date +%Y%m%d-%H%M%S)" --include-full-log --publish -- \
   /ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python -u \
   code/prepare_wave2_evs.py work/wave2-finish-20261214-213232-927626 \
-  11085:2 11128:2 11177:1 11192:2 11201:2 || RC=$?
-echo "Wave 2 EV and dry-run exit: $RC"
-python3 code/publish_run_logs.py --project "$PWD"
-exit "$RC"
+  11085:2 11128:2 11177:1 11192:2 11201:2
 )
 ```
 
