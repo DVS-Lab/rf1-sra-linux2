@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Process only verified new Wave 2 visits from one intake, through fMRIPrep."""
+"""Process verified Wave 2 visits through fMRIPrep or finish their L1 inputs."""
 import argparse
+import csv
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -15,6 +17,7 @@ import nibabel as nib
 from check_wave2_stage import check_images
 from make_repair_runlists import DEFAULT_EXCLUSIONS_ROOT, PROJECT_ROOT
 from participants import exclusions
+from pipeline_utils import tedana_expected_outputs
 
 
 def preflight(root, intake, specs, excluded_root):
@@ -84,10 +87,14 @@ def verify_products(root, runs):
           "MRIQC, four fMRIPrep echoes, MNI BOLD and confound counts verified.")
 
 
+def run_stage(root, *cmd):
+    print("STAGE:", *cmd, flush=True)
+    subprocess.run(cmd, cwd=root, check=True, stdin=subprocess.DEVNULL)
+
+
 def process(root, out, runs, excluded_root):
     def run(*cmd):
-        print("STAGE:", *cmd, flush=True)
-        subprocess.run(cmd, cwd=root, check=True, stdin=subprocess.DEVNULL)
+        run_stage(root, *cmd)
 
     subjects = out / "subjects.txt"
     subjects.write_text("".join(f"{sub}\n" for sub in sorted(runs)))
@@ -112,9 +119,83 @@ def process(root, out, runs, excluded_root):
     verify_products(root, runs)
 
 
+def check_resume_state(root, runs):
+    """Refuse partial or out-of-scope inputs before launching any TEDANA worker."""
+    derivatives = root / "derivatives"
+    present = 0
+    for sub, stems in runs.items():
+        directory = derivatives / "tedana" / f"sub-{sub}/ses-02"
+        confounds = derivatives / "fsl/confounds_tedana" / f"sub-{sub}"
+        for metric in directory.rglob("*_desc-tedana_metrics.tsv"):
+            if metric.parent != directory or metric.name.removesuffix("_desc-tedana_metrics.tsv") not in stems:
+                raise ValueError(f"Unexpected Wave 2 TEDANA metrics: {metric}")
+        for stem in stems:
+            task, number = stem.split("_task-")[1].split("_run-")
+            outputs = tedana_expected_outputs(derivatives, sub, "02", task, number)
+            if all(p.is_file() and p.stat().st_size for p in outputs):
+                present += 1
+            elif (any(directory.glob(f"{stem}_*")) or
+                  (confounds / f"{stem}_desc-TedanaPlusConfounds.tsv").exists()):
+                raise ValueError(f"{stem}: incomplete TEDANA with existing outputs; preserved for review")
+    return present
+
+
+def summarize_qc(table, runs):
+    expected = {stem for stems in runs.values() for stem in stems}
+    selected = {}
+    with table.open(newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            if row["session"] != "02" or row["subject"] not in runs:
+                continue
+            stem = f"sub-{row['subject']}_ses-02_task-{row['task']}_run-{row['run']}"
+            if stem in selected or row["qc_complete"] != "TRUE":
+                raise ValueError(f"{stem}: duplicate or incomplete staged QC")
+            selected[stem] = row
+    if set(selected) != expected:
+        raise ValueError("Staged ses-02 QC keys do not match the verified intake")
+    for task in ("doors", "socialdoors", "ugr"):
+        rows = [row for row in selected.values() if row["task"] == task]
+        flagged = sum(row["imaging_qc_outlier"] == "TRUE" for row in rows)
+        print(f"ses-02 {task}: {len(rows)} complete; {flagged} flagged (not exclusions)")
+    for stem, row in sorted(selected.items()):
+        if row["imaging_qc_outlier"] == "TRUE":
+            print(f"QC FLAG {stem}: {row['outlier_reasons']}")
+
+
+def finish(root, out, runs, excluded_root):
+    verify_products(root, runs)
+    present = check_resume_state(root, runs)
+    count = sum(map(len, runs.values()))
+    print(f"TEDANA output sets present before launch: {present}/{count}; missing: {count - present}")
+    print(f"Staged reports: {out}", flush=True)
+    subjects = out / "subjects.txt"
+    subjects.write_text("".join(f"{sub}\n" for sub in sorted(runs)))
+    batch = ["--sublist", subjects, "--session", "02"]
+    expected = [*batch, "--expected-runs", str(count)]
+    py = sys.executable
+    run_stage(root, py, "code/fmriprep_geometry.py", "audit",
+              "--report-prefix", out / "geometry", "--fail-on-outliers")
+    run_stage(root, py, "code/fmriprep_geometry.py", "verify", "--audit-json", out / "geometry.json")
+    if present < count:
+        run_stage(root, "bash", "code/run_tedana.sh", *batch, "--jobs", str(min(5, len(runs))))
+    run_stage(root, "bash", "code/check_tedana.sh", *expected)
+    for mode in ("--preserve-existing", "--check"):
+        run_stage(root, py, "code/genTedanaConfounds.py", *expected, mode)
+    # The reference population is the whole cohort, not the new visits alone.
+    for action in ("build", "check"):
+        run_stage(root, py, "code/build_run_qc.py", action,
+                  "--output-dir", out / "qc", "--excluded-source-root", excluded_root)
+    summarize_qc(out / "qc/run_qc.tsv", runs)
+    print(f"CHECK PASSED: {len(runs)} ses-02 visits, {count} runs; geometry, TEDANA, "
+          "combined confounds and staged QC verified. No EVs, stats or exclusion changes.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="Launch after preflight (default: preview)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="Process through fMRIPrep (default: preview)")
+    mode.add_argument("--finish", action="store_true", help="Verify existing fMRIPrep, finish TEDANA "
+                      "and confounds, and stage QC; never launch upstream processing")
     parser.add_argument("--also", nargs=2, metavar=("INTAKE", "SUBJECT:UGR_RUNS"),
                         help="Include one independently verified single-visit intake")
     parser.add_argument("intake", type=Path)
@@ -131,6 +212,14 @@ def main():
         except BlockingIOError:
             parser.exit(1, "STOP: another Wave 2 intake or processing job is active.\n")
         runs = plan_batch(PROJECT_ROOT, intake, args.specs, args.also, excluded_root)
+        if args.finish:
+            os.environ["PATH"] = f"{Path(sys.executable).parent}:{os.environ['PATH']}"
+            for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+                os.environ[name] = "1"
+            out = work / datetime.now().strftime("wave2-finish-%Y%m%d-%H%M%S-%f")
+            out.mkdir()
+            finish(PROJECT_ROOT, out, runs, excluded_root)
+            return
         if not args.apply:
             print("Preview only: no derivative jobs launched.")
             return

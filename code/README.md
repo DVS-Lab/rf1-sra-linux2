@@ -265,6 +265,41 @@ skipped; the original failed scratch directory is not reused. Each launched
 subject must print `INDEX PASSED` before fMRIPrep starts. Preview without
 `--apply` checks the two rosters and BIDS inputs only, not the container.
 
+#### Finish after fMRIPrep
+
+Use `--finish` **instead of** `--apply`. From the Linux2 project root in tmux:
+
+```bash
+(
+set -euo pipefail
+umask 0000
+RC=0
+bash code/run_logged.sh --label "wave2-finish-$(date +%Y%m%d-%H%M%S)" --include-full-log -- \
+  /ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python -u \
+  code/run_wave2_processing.py --finish \
+  work/wave2-intake-20261214-112353 11085:2 11177:1 11192:2 11201:2 \
+  --also work/wave2-11128-20261214-154412 11128:2 || RC=$?
+python3 code/publish_run_logs.py --project "$PWD"
+echo "Wave 2 finish exit: $RC"
+exit "$RC"
+)
+```
+
+The same intake lock and roster checks apply. Recheck existing MRIQC and
+fMRIPrep products; audit and verify geometry without repairs. Only missing
+ses-02 TEDANA jobs are eligible (up to five subjects); partial products stop
+the batch for review. Check the acquired run count and create missing combined
+confounds without replacing existing matrices. Build and check full-cohort QC
+under a new `work/wave2-finish-*/qc/` and report flags separately for the exact
+intake. No tracked QC refresh, exclusion decisions, EV generation or FEAT.
+The December batch expects nine UGR and five runs each of Doors and Social
+Doors, not the 20 runs in the October-only helper.
+
+The publisher only uploads completed timestamped records in `logs/records/`.
+It does not upload the staged reports or the participant audit JSONs.
+Check the **command exit** and final summary, not just a successful earlier
+stage or the publisher's exit. On failure inspect the named raw log.
+
 ### `plan_source_intake.py`
 
 - Purpose: Quick read-only discovery of newly downloaded session candidates before choosing exact prepdata subject/session commands.

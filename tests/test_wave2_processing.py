@@ -166,3 +166,84 @@ fi
         echo.unlink()
         with self.assertRaises(FileNotFoundError):
             wave.verify_products(self.root, runs)
+
+    def test_finish_only_uses_acquired_runs_and_never_overwrites(self):
+        runs = self.plan("10001:1")
+        staged = self.intake / "qc/run_qc.tsv"
+        header = "subject\tsession\ttask\trun\tqc_complete\timaging_qc_outlier\toutlier_reasons\n"
+        rows = [f"10001\t02\t{task}\t1\tTRUE\tTRUE\tfd_mean\n"
+                for task in ("doors", "socialdoors", "ugr")]
+        put(staged, header + "".join(rows) + "10001\t01\tugr\t2\tTRUE\tFALSE\t\n")
+        for complete in (False, True):
+            if complete:
+                for task in ("doors", "socialdoors", "ugr"):
+                    for path in wave.tedana_expected_outputs(self.root / "derivatives",
+                                                             "10001", "02", task, "1"):
+                        put(path)
+            with patch.object(wave, "verify_products") as verify, patch.object(wave, "run_stage") as stage:
+                wave.finish(self.root, self.intake, runs, self.excluded)
+                verify.assert_called_once_with(self.root, runs)
+            calls = [call.args for call in stage.call_args_list]
+            scripts = [args[2] for args in calls]
+            self.assertEqual(scripts.count("code/run_tedana.sh"), int(not complete))
+            self.assertEqual(scripts[:2], ["code/fmriprep_geometry.py"] * 2)
+            self.assertEqual(scripts[-2:], ["code/build_run_qc.py"] * 2)
+            self.assertNotIn("code/run_fmriprep.sh", scripts)
+            self.assertEqual([args[-1] for args in calls if args[2] == "code/genTedanaConfounds.py"],
+                             ["--preserve-existing", "--check"])
+            for args in calls:
+                self.assertNotIn("--overwrite", args)
+                if "--sublist" in args:
+                    self.assertEqual(args[args.index("--session") + 1], "02")
+                if "--expected-runs" in args:
+                    self.assertEqual(args[args.index("--expected-runs") + 1], "3")
+                if "--output-dir" in args:
+                    self.assertEqual(args[args.index("--output-dir") + 1], staged.parent)
+        for bad in (rows[:-1], rows + rows[:1], [s.replace("ugr", "trust") for s in rows]):
+            put(staged, header + "".join(bad))
+            with self.assertRaises(ValueError):
+                wave.summarize_qc(staged, runs)
+
+    def test_finish_rejects_partial_and_unexpected_results_before_launch(self):
+        runs = self.plan("10001:1")
+        directory = self.root / "derivatives/tedana/sub-10001/ses-02"
+        put(directory / "sub-10001_ses-02_task-ugr_run-1_desc-ICA_mixing.tsv")
+        with patch.object(wave, "verify_products"), patch.object(wave, "run_stage") as stage:
+            with self.assertRaisesRegex(ValueError, "incomplete TEDANA"):
+                wave.finish(self.root, self.intake, runs, self.excluded)
+            stage.assert_not_called()
+        put(directory / "sub-10001_ses-02_task-ugr_run-2_desc-tedana_metrics.tsv")
+        with self.assertRaisesRegex(ValueError, "Unexpected Wave 2"):
+            wave.check_resume_state(self.root, runs)
+
+    def test_finish_two_intakes_mixed_progress(self):
+        argv = ["wave", "--finish", str(self.intake), "11085:2", "11177:1", "11192:2",
+                "11201:2", "--also", str(self.root / "work/extra"), "11128:2"]
+        for directory, subjects in ((self.intake, ["11085", "11177", "11192", "11201"]),
+                                    (self.root / "work/extra", ["11128"])):
+            put(directory / "bids-passed.txt", "\n".join(subjects) + "\n")
+            put(directory / "inventory.json", json.dumps({"sessions": [
+                {"subject": sub, "session": "02", "status": "new_session_candidate"} for sub in subjects]}))
+            for sub in subjects:
+                for p in self.func.iterdir():
+                    new = str(p).replace("10001", sub)
+                    put(Path(new))
+                    if sub != "11177" and "task-ugr" in new:
+                        put(Path(new.replace("run-1", "run-2")))
+        for path in wave.tedana_expected_outputs(self.root / "derivatives", "11085", "02", "doors", "1"):
+            put(path)
+        mask = os.umask(0)
+        self.addCleanup(os.umask, mask)
+        with patch.object(sys, "argv", argv), patch.object(wave, "PROJECT_ROOT", self.root), \
+                patch.dict(os.environ, SOURCEDATA_EXCLUSIONS_ROOT=str(self.excluded)), \
+                patch.object(wave, "verify_products") as verify, patch.object(wave, "run_stage") as stage, \
+                patch.object(wave, "summarize_qc"):
+            wave.main()
+        runs = verify.call_args.args[1]
+        self.assertEqual(len(runs), 5)
+        self.assertEqual(sum(map(len, runs.values())), 19)
+        self.assertEqual(wave.check_resume_state(self.root, runs), 1)
+        calls = [call.args for call in stage.call_args_list]
+        self.assertEqual([args[-1] for args in calls if args[2] == "code/run_tedana.sh"], ["5"])
+        self.assertEqual([args[args.index("--expected-runs") + 1] for args in calls
+                          if "--expected-runs" in args], ["19"] * 3)
