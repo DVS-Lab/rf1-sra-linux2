@@ -300,6 +300,42 @@ It does not upload the staged reports or the participant audit JSONs.
 Check the **command exit** and final summary, not just a successful earlier
 stage or the publisher's exit. On failure inspect the named raw log.
 
+### `prepare_wave2_evs.py`
+
+After a successful Wave 2 finish, use the **printed finish directory** and
+the same `SUBJECT:UGR_RUNS` counts. From the Linux2 project root, with the
+UGR and SocDoors checkouts alongside this repository:
+
+```bash
+(
+set -euo pipefail
+umask 0000
+RC=0
+bash code/run_logged.sh --label "wave2-evs-$(date +%Y%m%d-%H%M%S)" --include-full-log -- \
+  /ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python -u \
+  code/prepare_wave2_evs.py work/wave2-finish-20261214-213232-927626 \
+  11085:2 11128:2 11177:1 11192:2 11201:2 || RC=$?
+echo "Wave 2 EV and dry-run exit: $RC"
+python3 code/publish_run_logs.py --project "$PWD"
+exit "$RC"
+)
+```
+
+The runner checks the exact ses-02 keys, source exclusions, holds and any
+reviewed run dispositions before staging. QC flags are descriptive only.
+Expect **9 UGR model-3** and **10 Doors/Social Doors model-1** activation
+plans. The UGR builder enumerates both run slots; 11177 run 2 is an expected
+missing slot, not an acquired run. A missing acquired key or extra ready key
+stops the batch. Manifests and staged files stay in the printed
+`work/wave2-evs-*/` directory.
+
+After checking timing, three-column values, trial counts and UGR modulators,
+install missing EVs in each task repository's `derivatives/fsl/EVfiles/`.
+Identical files are reused; differing or stale files stop installation.
+Both activation wrappers receive `--dry-run` with their default fMRIPrep BOLD
+and TEDANA-enhanced confounds. This checks inputs, not FEAT design rank or
+fit, and does not select a final smoothing, nuisance or exclusion policy.
+
 ### `plan_source_intake.py`
 
 - Purpose: Quick read-only discovery of newly downloaded session candidates before choosing exact prepdata subject/session commands.
