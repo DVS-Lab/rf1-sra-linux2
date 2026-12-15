@@ -26,6 +26,8 @@ FINISH = "work/wave2-finish-20261214-213232-927626"
 EV_BATCH = "work/wave2-evs-20261214-231901-912575"
 VARIANT = "fsl-wave2-no-tedana-afni6-v1"
 INPUTS = "derivatives/wave2-no-tedana-afni6-v1"
+EVALUATION = "derivatives/smoothness-evaluation-6mm-v1"
+AFNI_BIN = "/ZPOOL/data/tools/anaconda/tug87422/envs/sharedreward-phase0/afni-bin"
 
 
 def require(test, message):
@@ -50,9 +52,11 @@ def keys(root, excluded):
 
 def setup_afni(root, state):
     # Reuse only the frozen scripts, not the older cohort inventory or its outputs.
-    original = root / "derivatives/smoothness-evaluation-6mm-v1"
+    original = root / EVALUATION
     saved = json.loads((original / "plan.json").read_text())
     tools = smooth.tools_contract()
+    require(saved["tools"] == tools and saved["target_mm"] == smooth.TARGET,
+            "AFNI executables or target differ from the original cohort evaluation")
     for folder in ("before/attempts", "before/runs", "after/attempts", "after/runs", "after/code"):
         (state / folder).mkdir(parents=True, exist_ok=True)
     for name in smooth.SCRIPTS:
@@ -69,12 +73,12 @@ def setup_afni(root, state):
                 wrapper_sha256=saved["wrappers"]["measure_smoothness.sh"])
 
 
-def smooth_input(state, row, contract):
+def smooth_input(state, row, contract, *, check_band=True):
     before, after = state / "before", state / "after"
     name = measure.label(row)
     status, reason = measure.measure(row, contract, before, 1)
     require(status != "failed", reason)
-    row["input_hashes"] = measure.signatures(row)
+    row = dict(row, input_hashes=measure.signatures(row))
     pre = measure.validate_existing(before / "runs" / name, row, contract, row["input_hashes"])
     initial = float(pre["classic_fwhm_combined"])
     require(initial < smooth.TARGET, f"{name}: already at/above 6 mm ({initial:g}); review before launch")
@@ -83,7 +87,7 @@ def smooth_input(state, row, contract):
     measured = smooth.verify_run(after, row, contract)
     achieved = float(measured["classic_fwhm_combined"])
     print(f"AFNI {name}: {initial:.3f} -> {achieved:.3f} mm ({status})", flush=True)
-    require(smooth.LOWER <= achieved <= smooth.UPPER,
+    require(not check_band or smooth.LOWER <= achieved <= smooth.UPPER,
             f"{name}: target review required ({achieved:g} mm); batch paused, not excluded")
     return smooth.result_path(after, row) / smooth.image_name(row), initial, achieved
 
@@ -265,6 +269,13 @@ def run(root, excluded, args, lock_fds):
     require(state.resolve() == state, "Refusing redirected working directory")
     (state / "logs").mkdir(parents=True, exist_ok=True)
     print(f"Isolated inputs and per-run logs: {state}", flush=True)
+    prior_afni = list((state / "after/runs").glob("*/receipt.json"))
+    prior_fits = []
+    for repo in ("ugr", "socdoors"):
+        folder = root.parent / f"rf1-sra-{repo}/derivatives/{VARIANT}"
+        prior_fits.extend(folder.glob("sub-*/ses-02/*.feat/no_tedana_success.json"))
+    print(f"Prior artifacts (not yet verified): {len(prior_afni)} AFNI and {len(prior_fits)} L1 receipts",
+          flush=True)
     contract = setup_afni(root, state)
     # Do not enqueue a single fit until ALL designs have passed and the reviewed
     # roster, decision files, inputs and completed outputs have been rechecked.
@@ -283,13 +294,19 @@ def run(root, excluded, args, lock_fds):
         require(verify_ready(job), f"Missing FEAT result: {job['key']}")
     print("CHECK PASSED: 19/19 activation L1 outputs verified (9 UGR, 5 Social Doors, 5 Doors). "
           "No QC exclusions or L2/L3 changes.")
+    if args.prepare_l2:
+        from prepare_afni6_l2 import stage
+        stage(state, runs, VARIANT)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=10)
     parser.add_argument("--launch", action="store_true", help="Fit activation only after all 19 preflights pass")
+    parser.add_argument("--prepare-l2", action="store_true", help="Stage fixed-effects designs after verified L1; no L2 fits")
     args = parser.parse_args()
+    if args.prepare_l2 and not args.launch:
+        parser.error("--prepare-l2 requires --launch")
     if not 1 <= args.jobs <= 19:
         parser.error("--jobs must be 1 to 19")
     os.umask(0)
@@ -299,8 +316,7 @@ def main():
     try:
         fsl = Path(os.environ.get("FSLDIR") or "/usr/local/fsl")
         os.environ["FSLDIR"] = str(fsl)
-        afni = "/ZPOOL/data/tools/anaconda/tug87422/envs/sharedreward-phase0/afni-bin"
-        os.environ["PATH"] = f"{afni}:{fsl}/share/fsl/bin:{Path(sys.executable).parent}:{fsl}/bin:" + os.environ["PATH"]
+        os.environ["PATH"] = f"{AFNI_BIN}:{fsl}/share/fsl/bin:{Path(sys.executable).parent}:{fsl}/bin:" + os.environ["PATH"]
         require((fsl / "etc/flirtsch/ident.mat").is_file(), "Check FSLDIR: missing ident.mat")
         for name in ("fslnvols", "feat_model", "feat", "film_gls"):
             require(shutil.which(name), f"Missing FSL command: {name}")

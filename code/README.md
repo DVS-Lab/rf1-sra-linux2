@@ -335,6 +335,65 @@ Both activation wrappers receive `--dry-run` with their default fMRIPrep BOLD
 and TEDANA-enhanced confounds. This checks inputs, not FEAT design rank or
 fit, and does not select a final smoothing, nuisance or exclusion policy.
 
+### Cohort AFNI Target 6
+
+Use the same masked AFNI target (6 mm classic combined FWHM) for all participants
+in new activation analyses. The [scanner-era comparison](../qc/smoothness_evaluation_6mm/scanner_era_overview/README.md)
+shows the reduction in median differences; this does not equalize residual ACF.
+Start from non-echo MNI fMRIPrep data, not a previously blurred image.
+In FEAT, `sm-0` means **zero further smoothing**, not zero achieved smoothness.
+Do not rename `sm-5` fits or point legacy L2 wrappers at the new fits.
+
+On Linux2 run the following from a Bash tmux pane when other processing using
+this checkout has stopped. Requires the two sibling task checkouts used for the
+EV batch. Both stages run in the foreground, publish separate records on
+success or failure, and report their exit codes. Wait for both.
+
+```bash
+(
+set -euo pipefail
+umask 0000
+cd /ZPOOL/data/projects/rf1-sra-linux2
+git fetch origin main
+(
+  exec 9>>work/.wave2-intake.lock
+  flock -n 9 || { echo "Wave 2 busy; stopping."; exit 1; }
+  python3 code/sync_published_checkout.py --project "$PWD" --apply --processing-stopped
+)
+bash code/start_afni6.sh
+)
+```
+
+1. The December L1 stage below checks actual AFNI and FEAT receipts, not the
+   presence of a Git log. It prepares or resumes the 19 activation fits. Only
+   after all passes, `--prepare-l2` uses the task templates with the exact
+   verified `sm-0` paths and no further smoothing. See
+   `derivatives/wave2-no-tedana-afni6-v1/l2-preflight/plan.json`: four UGR
+   fixed-effects means, five Social Doors/Doors means, and one UGR run-1 L1
+   carry-forward (11177). No L2 fits or subtraction are run. The means are
+   **not** the Social Doors minus Doors contrast.
+2. Independently, `build_afni6_inputs.py` verifies the October evaluation
+   against current BOLD and mask hashes, frozen AFNI scripts, baseline receipts,
+   images, geometry and measurements. It reconciles those exact keys with the
+   19 December additions, reusing the same AFNI outputs as the L1 worker or
+   preparing them if missing. Expect **2,786 + 19 = 2,805** runs, including
+   Trust and Shared Reward, without subject age or imaging QC filtering.
+   The 13 historical source-excluded records remain parked. Changed, incomplete
+   or unreviewed inventories fail closed. For a later intake, separately review
+   new keys before extending this snapshot.
+
+Only a complete verification publishes the local
+`derivatives/afni6-v1/inputs.tsv`. Join by subject, session, task and run;
+use its `bold` path and verify `sha256`. The table is a technical image
+inventory, **not permission to use a run**. Apply the task-specific source
+decisions and the approved paper roster separately. The five 10657
+measurements just below the original review band remain flagged, not dropped
+or substituted with the separate `-bmall` experiment. This does not reinstate
+10657 Shared Reward run 1. New out-of-band fits still require review.
+Do not use a previous table as evidence of a failed refresh. No historical
+stats, TEDANA, QC thresholds, exclusions or frozen paper inputs are overwritten.
+Previous L1/L2 stats require separate refits before use with this standard.
+
 ### `run_wave2_afni6_l1.py`
 
 December 14 Wave 2 activation only. Requires the successful

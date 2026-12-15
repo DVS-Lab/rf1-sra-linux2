@@ -1,5 +1,10 @@
 # RF1-SRA Linux2 fMRI Preprocessing
 
+**New activation analyses:** use [AFNI target-6 inputs](code/README.md#cohort-afni-target-6)
+for every participant, task and session, with no additional FEAT smoothing.
+Do not mix historical FEAT 5-mm fits with this variant. Existing paper freezes
+are separate; the input inventory is not an analysis inclusion list.
+
 **Katie/Sophia papers:** use the [canonical validated imaging handoff](docs/paper-handoff/README.md)
 for age-55+, ses-01 no-TEDANA inputs, starting Ns, revised exclusion rules, and
 L3 next steps.

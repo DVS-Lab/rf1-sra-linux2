@@ -32,7 +32,7 @@ def test_whole_batch_barrier(tmp_path, monkeypatch, failure, launch):
     monkeypatch.setattr(l1, "setup_afni", lambda *args: {})
     monkeypatch.setattr(l1, "verify_ready", lambda job: job["key"] in fits)
     monkeypatch.setattr(l1, "fit", fit)
-    args = SimpleNamespace(jobs=4, launch=launch)
+    args = SimpleNamespace(jobs=4, launch=launch, prepare_l2=False)
     if failure:
         with pytest.raises(ValueError, match="1/19 failed; no FEAT"):
             l1.run(tmp_path, None, args, ())
