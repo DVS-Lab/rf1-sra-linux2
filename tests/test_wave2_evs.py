@@ -84,7 +84,7 @@ def test_flags_not_exclusions_but_same_session_hold_stops(tmp_path):
         ev.reviewed_runs(*args)
 
 
-def test_real_task_scripts_19_dry_runs(tmp_path, capfd):
+def task_batch(tmp_path):
     """Optional sibling-repository integration test. Only synthetic inputs in tmp_path."""
     for task in ("ugr", "socdoors"):
         source = Path(os.environ.get(f"RF1_TEST_{task.upper()}", ROOT.parent / f"rf1-sra-{task}"))
@@ -102,7 +102,11 @@ def test_real_task_scripts_19_dry_runs(tmp_path, capfd):
             shutil.copy(path, dest / "templates")
         if task == "ugr":
             events = (source / "tests/fixtures/synthetic_ugr_events.tsv").read_text()
-    args = make_batch(tmp_path, events)
+    return make_batch(tmp_path, events)
+
+
+def test_real_task_scripts_19_dry_runs(tmp_path, capfd):
+    args = task_batch(tmp_path)
     ev.prepare(*args)
     assert capfd.readouterr().out.count("L1 plan\n") == 19
     files = list(tmp_path.glob("rf1-sra-*/derivatives/fsl/EVfiles/**/*.txt"))

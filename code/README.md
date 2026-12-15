@@ -335,6 +335,63 @@ Both activation wrappers receive `--dry-run` with their default fMRIPrep BOLD
 and TEDANA-enhanced confounds. This checks inputs, not FEAT design rank or
 fit, and does not select a final smoothing, nuisance or exclusion policy.
 
+### `run_wave2_afni6_l1.py`
+
+December 14 Wave 2 activation only. Requires the successful
+`work/wave2-finish-20261214-213232-927626` and
+`work/wave2-evs-20261214-231901-912575` inventories, the adjacent task
+checkouts used for the EVs, and the frozen Shared Reward wrappers from
+`derivatives/smoothness-evaluation-6mm-v1/code/`. In a Linux2 Bash tmux pane
+with no other processing using this checkout:
+
+```bash
+(
+set -euo pipefail
+umask 0000
+cd /ZPOOL/data/projects/rf1-sra-linux2
+bash code/run_logged.sh --label "wave2-afni6-l1-$(date +%Y%m%d-%H%M%S)" \
+  --include-full-log --publish -- bash -euc '
+    git fetch origin main
+    (
+      exec 9>>work/.wave2-intake.lock
+      flock -n 9 || { echo "Wave 2 busy; stopping."; exit 1; }
+      python3 code/sync_published_checkout.py --project "$PWD" --apply --processing-stopped
+    )
+    git log -1 --oneline
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+    /ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python -u \
+      code/run_wave2_afni6_l1.py --jobs 10 --launch
+  '
+)
+```
+
+Omit `--launch` for preparation and design checks only. The interpreter is
+from the analysis environment; no TEDANA derivatives are used. Build nuisance
+columns from fMRIPrep (six aCompCor, six rigid motion, FD, available cosine
+and non-steady-state columns). Check EVs against the staged copies and
+the BOLD duration. Measure and smooth each non-echo MNI run inside its own
+mask with AFNI, then independently measure the result. A baseline already
+at/above 6 mm or classic combined FWHM outside 5.4-6.6 mm after targeting
+pauses the **whole** launch for review; this is not an exclusion. No imaging
+QC flags are used to filter runs. Source exclusions and dispositions still apply.
+
+The task scripts render the usual activation designs. Use the targeted image,
+zero additional FEAT smoothing and a separate output directory. Require all
+19 designs, including nuisance columns, to pass `feat_model`, contrast
+estimability and residual degrees of freedom checks before the first fit.
+The runner fits those same FSFs, then validates all expected contrasts and
+outputs. No L2/L3 or changes to defaults. Verified results are reusable;
+partial or conflicting FEAT directories stop a repeat launch without deletion.
+
+- Inputs, before/after receipts, designs, plan and detailed worker logs:
+  `rf1-sra-linux2/derivatives/wave2-no-tedana-afni6-v1/`.
+- Outputs in each of `rf1-sra-ugr` and `rf1-sra-socdoors`:
+  `derivatives/fsl-wave2-no-tedana-afni6-v1/sub-*/ses-02/*_sm-0.feat`.
+- The full coordinator record is automatically published on normal success
+  or failure; worker logs and derivatives are not uploaded. Require
+  `CHECK PASSED: 19/19`, `COMMAND EXIT: 0` and publication confirmation.
+  If only publication fails, retry the printed publisher command, not the fits.
+
 ### `plan_source_intake.py`
 
 - Purpose: Quick read-only discovery of newly downloaded session candidates before choosing exact prepdata subject/session commands.

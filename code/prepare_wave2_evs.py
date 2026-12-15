@@ -20,7 +20,7 @@ from participants import exclusions, read_tsv
 from run_no_tedana_l1 import ev_paths
 
 
-def reviewed_runs(root, finish, specs, excluded):
+def reviewed_keys(root, finish, specs, excluded):
     counts = {}
     for spec in specs:
         if not re.fullmatch(r"[0-9]{5}:[12]", spec) or spec[:5] in counts:
@@ -47,10 +47,15 @@ def reviewed_runs(root, finish, specs, excluded):
     holds = audit.indexed(read_tsv(root / "code/task_availability_holds.tsv")[1])
     path = root / "qc/run_disposition.tsv"
     decisions = audit.indexed(read_tsv(path)[1]) if path.exists() else {}
-    durations = {}
     for key in sorted(expected):
         if key in holds or (key in decisions and decisions[key]["decision"] != "include"):
             raise ValueError(f"{key}: reviewed hold or non-include disposition; no change made")
+    return sorted(expected)
+
+
+def reviewed_runs(root, finish, specs, excluded):
+    durations = {}
+    for key in reviewed_keys(root, finish, specs, excluded):
         paths = audit.input_paths(root, *key)
         states = {name: audit.file_state(p) for name, p in paths.items()}
         if set(states.values()) != {"present"}:
