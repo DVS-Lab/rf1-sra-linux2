@@ -228,11 +228,12 @@ after the dry-run and the first real subject look healthy. Current defaults are
 `run_warpkit.sh --jobs 8`, `run_fmriprep.sh --jobs 2`, and
 `run_tedana.sh --jobs 8`. The wrappers print their job plan before launching.
 
-Each MRIQC session is capped at 8 processors, 4 OpenMP threads, and 20 GB RAM
-by default. Override `MRIQC_NPROCS`, `MRIQC_OMP_NTHREADS`, or `MRIQC_MEM_GB`
-when the host load warrants it. On an otherwise quiet Linux2, 10 simultaneous
-sessions at those defaults have aggregate ceilings of 80 CPU threads and
-200 GB RAM.
+Each MRIQC session requests 8 processors, 4 OpenMP threads and 20 GB of
+scheduled memory by default. Override `MRIQC_NPROCS`, `MRIQC_OMP_NTHREADS` or
+`MRIQC_MEM_GB` before launch. Ten simultaneous sessions at those defaults
+request 80 CPU threads and 200 GB of memory. Allow for other workloads and
+check actual memory use. See [live MRIQC controls](#live-mriqc-controls) to
+adjust the number of simultaneous visits during a run.
 
 fMRIPrep is the tightest stage: `run_fmriprep.sh --jobs N` splits a fixed
 Linux2 budget of 96 CPU threads and 196000 MB RAM across simultaneous subjects.
@@ -678,6 +679,43 @@ repairs. The run QC builder uses the new directory once present. Finish the
 cohort before rebuilding the canonical report, or set `RF1_MRIQC_LEGACY=1`
 for a historical build. Each build reads one MRIQC release throughout.
 See [MRIQC release notes](https://mriqc.readthedocs.io/en/26.1.1/changes.html).
+
+### Live MRIQC controls
+
+Start the batch once using `run_mriqc.sh` as above. The optional `--jobs N`
+sets the starting limit (default 8). The launcher prints the batch ID. On the
+same Linux2 host, use a second tmux window under the same account and checkout.
+From the project root, check progress and then run one change at a time.
+
+```bash
+bash code/run_mriqc.sh --status
+bash code/run_mriqc.sh --set-jobs 12
+```
+
+To reduce the limit later, for example, run
+
+```bash
+bash code/run_mriqc.sh --set-jobs 6
+```
+
+An increase opens slots for queued visits. A decrease leaves every running
+visit alone. If 10 are active and the limit drops to 6, the next visit starts
+when the active count falls to 5. Changes only affect this batch. Memory,
+thread settings and the input list stay fixed. For example, with
+`MRIQC_MEM_GB=16`, moving from 10 to 12 raises the scheduled memory request
+from 160 to 192 GB when all slots are in use.
+
+`--status` lists the limit, active and queued visits, successful worker
+exits (including already complete visits), failures and elapsed seconds.
+It omits participant IDs. Use `check_mriqc.sh` to verify the outputs.
+If more than one batch is live, select the intended ID from `--status`
+and use `bash code/run_mriqc.sh --set-jobs 6 --batch "$ID"`. Unqualified
+changes are refused when multiple batches are running.
+
+Controls use a private local Unix socket for each batch. Dry runs and
+launchers started before this update have no live controls. A finished
+batch cannot change the initial limit for the next run. A failed worker
+leaves the rest of the queue running and the batch exits nonzero.
 
 ## Full-Cohort Imaging QC
 

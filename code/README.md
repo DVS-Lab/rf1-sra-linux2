@@ -615,7 +615,8 @@ authorize a repair or establish a preprocessing failure.
 - Outputs: Participant-level MRIQC derivatives.
 - Typical command: `bash run_mriqc.sh --sublist "$SUBLIST" --jobs 8`.
 - Checker: `bash check_mriqc.sh --sublist "$SUBLIST"`.
-- Notes: MRIQC is restartable and does not require reconverting BIDS.
+- Live controls: In another terminal on the same host, account and checkout, use `bash run_mriqc.sh --status` and `bash run_mriqc.sh --set-jobs 6`. Add `--batch ID` to select a specific batch. See [live MRIQC controls](../README.md#live-mriqc-controls).
+- Notes: `mriqc_batch.py` schedules unique available visits and applies limit changes to queued work. Active workers finish normally. MRIQC is restartable without reconverting BIDS.
 
 ### `mriqc.sh`
 - Status: Production worker.
@@ -1188,10 +1189,10 @@ Warpkit uses 8 subject/session/task/run jobs, fMRIPrep uses 2 subject jobs, and
 TEDANA uses 8 subject jobs. Each wrapper prints its subject list and job plan
 before launching.
 
-Each MRIQC session is capped at `MRIQC_NPROCS=8`,
-`MRIQC_OMP_NTHREADS=4`, and `MRIQC_MEM_GB=20` unless those environment
-variables are overridden. These limits prevent every container from
-auto-detecting all processors on Linux2 when several sessions run together.
+Each MRIQC session defaults to `MRIQC_NPROCS=8`,
+`MRIQC_OMP_NTHREADS=4`, and `MRIQC_MEM_GB=20`. Set these environment
+variables before starting the launcher. Adjusting the batch limit changes
+the number of simultaneous visits and preserves these per-visit settings.
 
 Use `--jobs 1` when isolating a failure. Raise concurrency only when the dry-run
 and first real subject look healthy, and avoid stacking multiple heavy stages at

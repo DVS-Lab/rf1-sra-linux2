@@ -79,6 +79,7 @@ def test_commands_and_quiet_dry_run(tmp_path):
         "check_mriqc.sh",
         "mriqc_group.sh",
         "run_mriqc.sh",
+        "mriqc_batch.py",
         "mriqc26.py",
         "pipeline_common.sh",
         "print_subjects.py",

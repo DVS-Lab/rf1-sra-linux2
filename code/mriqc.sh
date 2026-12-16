@@ -51,13 +51,13 @@ if ((!legacy)); then
   export MRIQC_IMAGE SCRATCH_ROOT TEMPLATEFLOW_HOME MRIQC_NPROCS MRIQC_OMP_NTHREADS MRIQC_MEM_GB
   RF1_USER="$(whoami)"
   export RF1_USER
-  opts=()
-  if ((dry_run)); then opts+=(--dry-run); fi
+  set -- participant "$sub" "$ses"
+  if ((dry_run)); then set -- "$@" --dry-run; fi
   if [[ -d "${SOURCEDATA_EXCLUSIONS_ROOT}/Smith-SRA-${sub}" ]]; then
     echo "Source exclusion, skipping subject."
     exit 0
   fi
-  exec python3 "$scriptdir/mriqc26.py" participant "$sub" "$ses" "${opts[@]}"
+  exec python3 "$scriptdir/mriqc26.py" "$@"
 fi
 
 # Historical, isolated repair workflows are pinned to their original release.
