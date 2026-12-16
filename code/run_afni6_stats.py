@@ -312,6 +312,109 @@ def history(root, state, rows, args, lock_fds):
     return jobs, plan, failed
 
 
+def ugr_estimability(fsf, job):
+    """Use intended weights: feat_model may zero an entire unestimable contrast."""
+    import numpy as np
+
+    base.validate_fsf(fsf, job)
+    text = fsf.read_text()
+    x = base.feat_matrix(fsf.with_suffix(".mat"))
+    actual = base.feat_matrix(fsf.with_suffix(".con"))
+    require(x.shape == (job["nvol"], 11 + len(job["columns"])) and actual.shape == (17, x.shape[1]),
+            "Unexpected UGR design or contrast dimensions")
+    expected = np.zeros_like(actual)
+    weights = re.findall(r"^set fmri\(con_real(\d+)\.(\d+)\)\s+(\S+)", text, re.M)
+    require(len(weights) == 187 and {(int(i), int(j)) for i, j, _ in weights} ==
+            {(i, j) for i in range(1, 18) for j in range(1, 12)}, "Incomplete UGR contrast definitions")
+    for i, j, value in weights:
+        expected[int(i)-1, int(j)-1] = float(value)
+    require(np.all(np.any(expected, axis=1)), "Missing UGR contrast weights")
+    # The intercept is estimated implicitly; no contrast weights it.
+    design = np.column_stack([x, np.ones(len(x))])
+    require(np.linalg.matrix_rank(design) < len(x), "No residual degrees of freedom")
+    c = np.column_stack([expected, np.zeros(17)])
+    diff = c @ np.linalg.pinv(design) @ design - c
+    valid = np.max(np.abs(diff), axis=1) <= 1e-6
+    require(np.allclose(actual[valid], expected[valid], atol=1e-6, rtol=0),
+            "FEAT modified a potentially estimable contrast")
+    return [int(i + 1) for i in np.flatnonzero(valid)]
+
+
+def recover_ugr(root, args, lock_fds):
+    """Supplement the original status, never rewrite it or dispatch the family."""
+    import math
+
+    timing = ("10817", "01", "ugr", "1")
+    constant = ("11031", "01", "ugr", "1")
+    partner = ("11031", "01", "ugr", "2")
+    state = root / STATE / "ugr"
+    repo = root.parent / "rf1-sra-ugr"
+    require(state.resolve() == state and (state / "task-code.json").is_file(), "Missing original UGR state")
+    code = freeze_task(repo, "ugr", state)
+    rows = registry(root, Path(os.environ.get("SOURCEDATA_EXCLUSIONS_ROOT", wave.ev.DEFAULT_EXCLUSIONS_ROOT)))
+    keys, _ = select(root, "ugr", rows)
+    original = read(state / "l1-status.json")
+    failures = {tuple(k) for k in original["failed"]}
+    prior = audit.indexed(original["runs"])
+    require(original["launched"] and set(keys) == failures | set(prior) and not failures & set(prior),
+            "UGR status does not match current eligible inventory")
+    require({timing, constant} <= failures and partner in prior and (*timing[:3], "2") not in keys,
+            "Unexpected UGR recovery scope; check original failures and partner")
+    for key in (timing, constant, partner):
+        event = audit.input_paths(root, *key)["events"]
+        require(measure.digest(event) == UGR_REVIEWED_EVENTS[key], f"Reviewed event content changed: {key}")
+
+    # Re-enter only the failed TR preflight. Its ordinary L1 receipt is reusable.
+    fit = historical_l1(root, state, "ugr", rows[timing], lock_fds, False)
+    require(math.isclose(fit["tr"], 1.710, abs_tol=1e-5) and fit["nvol"] == 240,
+            "10817 timing differs from the audited 240-volume acquisition")
+    require(len(ugr_estimability(Path(fit["rendered"]), fit)) == 17, "10817 has a non-estimable contrast")
+    if args.launch:
+        wave.fit(fit, state, lock_fds)
+        require(wave.verify_ready(fit) and len(ugr_estimability(Path(fit["output"]) / "design.fsf", fit)) == 17,
+                "10817 L1 did not validate")
+        print("10817: verified single-run L1, 17/17 contrasts. No second run or L2.")
+
+    # No fit or overwrite, including for the known-good second run.
+    second = prior[partner]
+    require(wave.verify_ready(second), "11031 run 2 is not verified; no automatic refit")
+    second_ok = ugr_estimability(Path(second["output"]) / "design.fsf", second)
+    require(len(second_ok) == 17, "11031 run 2 is not estimable for every contrast")
+    print("11031 run 2: verified existing 17/17, no refit.")
+    probe = state / "recovery/11031-design-only"
+    (probe / "logs").mkdir(parents=True, exist_ok=True)
+    staged = afni_input(root, rows[constant])
+    provenance = generate(root, probe, repo, constant, lock_fds)
+    job = wave.prepare(root, probe, constant, None, variant=VARIANT, staged_input=staged, diagnostic=True)
+    job["inputs"].extend(provenance)
+    require(job["constant_modulators"] == ["run-1_social_high_pmod.txt"], "Unexpected constant modulators")
+    job["rendered"] = str(probe / "probe.fsf")
+    job["output"] = str(probe / Path(job["output"]).name)
+    with (probe / "compile.log").open("a") as log:
+        fsf = wave.compile_design(job, log, lock_fds)
+    valid = ugr_estimability(fsf, job)
+    missing = sorted(set(second_ok) - set(valid))
+    require(missing == [6, 11, 12, 14, 15, 17], f"Unexpected non-estimable contrasts: {missing}")
+    base.verify_signatures(code + job["inputs"])
+    print(f"11031 run 1 DESIGN ONLY: estimable={valid}; not estimable={missing}. No L1 fit or L2.")
+    if args.launch:
+        extra = sorted(failures - {timing, constant})
+        base.write_json(state / "recovery/ugr-resolution.json",
+                        dict(original_status=base.signature(state / "l1-status.json"), recovered_l1=fit,
+                             design_only=dict(key=constant, estimable=valid, unavailable=missing),
+                             verified_partner=second["key"], other_original_failures=extra))
+        print(f"CHECK PASSED: targeted UGR recovery only. Additional original L1 failures: {len(extra)}. "
+              "No change to eligibility or to the original batch status.")
+
+
+# Matched to the audited BIDS event digests and regenerated from historical raw runs 0/1.
+UGR_REVIEWED_EVENTS = {
+    ("10817", "01", "ugr", "1"): "81b59e9440d2e3acfa5604b658cfe26999e9fdb705b73382c125e0180f1d41b8",
+    ("11031", "01", "ugr", "1"): "1ebe5c25f4908c7a20967b225acab4d2193b97ea4ded9292576bacc111ff87e3",
+    ("11031", "01", "ugr", "2"): "13e3c7fbd90456fecb43a4e5f765a111b3fefdb094dd3ba6f6994ee12a5757f3",
+}
+
+
 def run(root, args, lock_fds):
     excluded = Path(os.environ.get("SOURCEDATA_EXCLUSIONS_ROOT", wave.ev.DEFAULT_EXCLUSIONS_ROOT))
     rows = registry(root, excluded)
@@ -339,7 +442,7 @@ def run(root, args, lock_fds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("family", choices=["wave2", *TASKS])
+    parser.add_argument("family", choices=["wave2", *TASKS, "ugr-recovery"])
     parser.add_argument("--project", required=True, type=Path)
     parser.add_argument("--jobs", type=int, default=16)
     parser.add_argument("--l2-jobs", type=int, default=3)
@@ -357,6 +460,14 @@ def main():
         require((fsl / "etc/flirtsch/ident.mat").is_file(), "FSL identity matrix unavailable")
         for name in ("fslnvols", "fslval", "feat_model", "feat", "film_gls"):
             require(shutil.which(name), f"Missing FSL tool: {name}")
+        if args.family == "ugr-recovery":
+            with (root / "work/.afni6-stats.lock").open("a") as batch_lock, \
+                    (root / "work/.wave2-intake.lock").open("a") as intake:
+                print("Waiting for the original rebuild and intake locks; no jobs will be stopped.", flush=True)
+                fcntl.flock(batch_lock, fcntl.LOCK_EX)
+                fcntl.flock(intake, fcntl.LOCK_EX)
+                recover_ugr(root, args, (batch_lock.fileno(), intake.fileno()))
+            return 0
         with (root / "work/.wave2-intake.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             run(root, args, (lock.fileno(),))

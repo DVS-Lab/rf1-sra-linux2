@@ -106,18 +106,19 @@ def test_sibling_code_fingerprints(tmp_path, family):
         stats.freeze_task(repo_path(family), family, tmp_path)
 
 
-def fake_afni(root, key):
+def fake_afni(root, key, tr=1.615, nvol=100):
     row = dict(zip(stats.audit.KEY, key), source="historical", before_mm="4.8", after_mm="5.28")
     paths = stats.audit.input_paths(root, *key)
-    img = nib.Nifti1Image(np.zeros((2, 2, 2, 100)), np.eye(4))
-    img.header.set_zooms((1, 1, 1, 1.615))
+    img = nib.Nifti1Image(np.zeros((2, 2, 2, nvol)), np.eye(4))
+    img.header.set_zooms((1, 1, 1, tr))
+    put(paths["bids_bold"].with_suffix("").with_suffix(".json"), json.dumps(dict(RepetitionTime=tr)))
     for path in (paths["bids_bold"], paths["bold"]):
         path.parent.mkdir(parents=True, exist_ok=True)
         nib.save(img, path)
     name = stats.measure.label(row)
     source = paths["bold"].with_name(name + "_part-mag_desc-confounds_timeseries.tsv")
     fields = [f for f in stats.base.DESIRED_FMRIPREP_COLUMNS if f != "a_comp_cor_05"] + ["cosine00", "tedana_noise"]
-    np.savetxt(source, np.random.default_rng(0).normal(size=(100, len(fields))),
+    np.savetxt(source, np.random.default_rng(0).normal(size=(nvol, len(fields))),
                delimiter="\t", header="\t".join(fields), comments="")
     mask = put(paths["bold"].with_name(paths["bold"].name.replace("_desc-preproc_bold.", "_desc-brain_mask.")), "mask")
     folder = root / stats.wave.EVALUATION / "runs" / name
@@ -128,6 +129,78 @@ def fake_afni(root, key):
     put(folder / "receipt.json", json.dumps(dict(target_mm=6, output_sha256=digest,
         input_hashes=stats.measure.signatures(dict(input_bold=paths["bold"], input_mask=mask)))))
     return dict(row, original=str(paths["bold"]), mask=str(mask), bold=str(image), sha256=digest)
+
+
+def test_ugr_tr_needs_agreement(tmp_path):
+    key = ("10001", "01", "ugr", "1")
+    paths = stats.audit.input_paths(tmp_path, *key)
+    row = fake_afni(tmp_path, key, tr=1.71)
+    sidecar = stats.wave.confirm_ugr_tr(paths, row["bold"], 100, 1.71)
+    with pytest.raises(ValueError, match="time axis"):
+        stats.wave.confirm_ugr_tr(paths, row["bold"], 240, 1.71)
+    put(sidecar, '{"RepetitionTime":1.615}')
+    with pytest.raises(ValueError, match="BIDS sidecar TR"):
+        stats.wave.confirm_ugr_tr(paths, row["bold"], 100, 1.71)
+
+
+def test_ugr_targeted_recovery(tmp_path, monkeypatch):
+    if not all(shutil.which(c) for c in ("feat_model", "fslnvols")):
+        pytest.skip("FSL unavailable")
+    monkeypatch.setenv("FSLOUTPUTTYPE", "NIFTI_GZ")
+    root, _, _, _ = task_batch(tmp_path)
+    repo = tmp_path / "rf1-sra-ugr"
+    l2 = "templates/L2_task-ugr_model-3_type-act.fsf"
+    put(repo / l2, (repo_path("ugr") / l2).read_text())
+    state = root / stats.STATE / "ugr"
+    (state / "logs").mkdir(parents=True)
+    stats.freeze_task(repo, "ugr", state)
+    keys = list(stats.UGR_REVIEWED_EVENTS)
+    timing, constant, partner = keys
+    rows, hashes = {}, {}
+    for key in keys:
+        data = (repo_path("ugr") / "tests/fixtures/synthetic_ugr_events.tsv").read_text()
+        if key == constant:
+            data = data.replace("\tsocial\t32\t14\treject\t2\t0\t14\t",
+                                "\tsocial\t32\t10\treject\t2\t0\t10\t")
+        events = put(stats.audit.input_paths(root, *key)["events"], data)
+        hashes[key] = stats.measure.digest(events)
+        rows[key] = fake_afni(root, key, tr=1.710 if key == timing else 1.615, nvol=240)
+    monkeypatch.setattr(stats, "UGR_REVIEWED_EVENTS", hashes)
+    monkeypatch.setattr(stats, "registry", lambda *a: rows)
+    monkeypatch.setattr(stats, "select", lambda *a: (keys, {}))
+    if not (Path(os.environ.get("FSLDIR", "")) / "etc/flirtsch/ident.mat").is_file():
+        pytest.skip("FSL identity matrix unavailable")
+    real_run = subprocess.run
+    fits = []
+
+    def mock_fit(cmd, **kwargs):
+        if cmd[0] != "feat":
+            return real_run(cmd, **kwargs)
+        fsf = Path(cmd[1])
+        out = Path(fsf.read_text().split('set fmri(outputdir) "')[1].split('"')[0] + ".feat")
+        fits.append(out)
+        out.mkdir()
+        for ext in (".mat", ".con", ".fsf"):
+            shutil.copyfile(fsf.with_suffix(ext), out / ("design" + ext))
+        for name in ("mask", "mean_func"):
+            put(out / f"{name}.nii.gz", "test")
+        for contrast in range(1, 18):
+            for kind in ("cope", "varcope", "zstat"):
+                put(out / f"stats/{kind}{contrast}.nii.gz", "test")
+
+    monkeypatch.setattr(subprocess, "run", mock_fit)
+    second = stats.historical_l1(root, state, "ugr", rows[partner], (), True)
+    with pytest.raises(ValueError, match="zero-variance"):
+        stats.historical_l1(root, state, "ugr", rows[constant], (), True)
+    status = put(state / "l1-status.json", json.dumps(dict(launched=True, failed=keys[:2], runs=[second])))
+    before = stats.base.signature(status)
+    for _ in range(2):
+        stats.recover_ugr(root, SimpleNamespace(launch=True), ())
+    data = stats.read(state / "recovery/ugr-resolution.json")
+    assert len(fits) == 2 and "10817" in str(fits[-1])
+    assert "set fmri(tr) 1.710000\n" in (fits[-1] / "design.fsf").read_text()
+    assert data["design_only"]["unavailable"] == [6, 11, 12, 14, 15, 17]
+    assert before == stats.base.signature(status) and not list(tmp_path.rglob("*.gfeat"))
 
 
 @pytest.mark.parametrize("task", ["ugr", "socialdoors", "doors", "trust", "sharedreward"])

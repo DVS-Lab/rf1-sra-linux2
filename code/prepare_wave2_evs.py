@@ -71,11 +71,12 @@ def run(repo, env, *cmd):
     subprocess.run(cmd, cwd=repo, env=env, check=True, stdin=subprocess.DEVNULL)
 
 
-def validate_evs(stage, key, seconds, events):
+def inspect_evs(stage, key, seconds, events):
     row = dict(zip(audit.KEY, key))
     required = ev_paths(stage, row)
     files = [p for p in required if p.exists()]
     counts = Counter()
+    constant_modulators = []
     for p in files:
         if not p.stat().st_size:
             raise ValueError(f"{key}: empty EV {p.name}")
@@ -85,8 +86,10 @@ def validate_evs(stage, key, seconds, events):
             raise ValueError(f"{key}: EV outside BOLD acquisition: {p.name}")
         if p.name.endswith("_pmod.txt"):
             constant = np.loadtxt(p.with_name(p.name.replace("_pmod.", "_constant.")), ndmin=2)
-            if not np.array_equal(data[:, :2], constant[:, :2]) or np.ptp(data[:, 2]) == 0:
-                raise ValueError(f"{key}: unaligned or constant modulator: {p.name}")
+            if not np.array_equal(data[:, :2], constant[:, :2]):
+                raise ValueError(f"{key}: timing mismatch for modulator: {p.name}")
+            if np.ptp(data[:, 2]) == 0:
+                constant_modulators.append(p.name)
     source = Counter(r["trial_type"] for r in read_tsv(events)[1])
     if key[2] == "ugr":
         responded = sum(n for name, n in counts.items() if name.endswith(("_high_constant", "_low_constant")))
@@ -95,6 +98,13 @@ def validate_evs(stage, key, seconds, events):
             raise ValueError(f"{key}: UGR EV trial counts differ from BIDS")
     elif any(counts[name] != source[name] for name in ("decision", "decision-missed", "win", "loss")):
         raise ValueError(f"{key}: Doors EV trial counts differ from BIDS")
+    return files, constant_modulators
+
+
+def validate_evs(stage, key, seconds, events):
+    files, constants = inspect_evs(stage, key, seconds, events)
+    if constants:
+        raise ValueError(f"{key}: zero-variance modulator: {constants}")
     return files
 
 

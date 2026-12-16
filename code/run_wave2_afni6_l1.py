@@ -92,7 +92,24 @@ def smooth_input(state, row, contract, *, check_band=True):
     return smooth.result_path(after, row) / smooth.image_name(row), initial, achieved
 
 
-def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None):
+def confirm_ugr_tr(paths, smoothed, nvol, tr):
+    """Require independent timing agreement before departing from the UGR template."""
+    import nibabel as nib
+
+    raw = paths["bids_bold"]
+    metadata = raw.with_suffix("").with_suffix(".json")
+    sidecar_tr = float(json.loads(metadata.read_text())["RepetitionTime"])
+    require(math.isfinite(tr) and tr > 0 and math.isclose(sidecar_tr, tr, abs_tol=1e-5),
+            f"BIDS sidecar TR {sidecar_tr} differs from fMRIPrep TR {tr}")
+    for image in (raw, paths["bold"], Path(smoothed)):
+        data = nib.load(image)
+        require(len(data.shape) == 4 and data.shape[3] == nvol and
+                math.isclose(float(data.header.get_zooms()[3]), tr, abs_tol=1e-5),
+                f"UGR time axis mismatch: {image.name}")
+    return metadata
+
+
+def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None, diagnostic=False):
     sub, ses, task, run = key
     row = dict(zip(audit.KEY, key))
     name = measure.label(row)
@@ -120,7 +137,11 @@ def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None):
     nvol, tr, _, issues = audit.validate_inputs(paths, states, task)
     require(not issues, f"{name}: {issues}")
     ev_root = task_root if staged_input is None else state
-    if task in ("trust", "sharedreward"):
+    if diagnostic:
+        require(task == "ugr" and staged_input is not None, "Only staged UGR designs can be probed")
+        _, constants = ev.inspect_evs(ev_root, key, nvol * tr, paths["events"])
+        ev_inputs = base.ev_paths(ev_root, row)
+    elif task in ("trust", "sharedreward"):
         from afni6_models import additional_evs
         ev_inputs = additional_evs(ev_root, key, paths["events"])
     else:
@@ -141,6 +162,9 @@ def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None):
                task_root / f"templates/L1_task-{task}_model-{model}_type-act.fsf"]
     inputs = [*paths.values(), source, mask, bold, bold.parent / "receipt.json",
               *ev_inputs, *scripts]
+    if task == "ugr" and not math.isclose(tr, 1.615, abs_tol=1e-5):
+        inputs.append(confirm_ugr_tr(paths, bold, nvol, tr))
+        print(f"{name}: BIDS JSON, raw, preprocessed and AFNI images agree: TR={tr:.6f} s, n={nvol}")
     job = dict(zip(audit.KEY, key)) | dict(
         key=name, root=str(task_root), output=str(output), bold=str(bold), original=str(original),
         confounds=str(conf), columns=list(frame), tr=tr, nvol=nvol, model=model,
@@ -149,6 +173,9 @@ def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None):
     if staged_input is not None:
         job["ev_root"] = str(ev_root / "derivatives/fsl/EVfiles")
         job["events"] = str(paths["events"])
+    if diagnostic:
+        job["diagnostic_only"] = True
+        job["constant_modulators"] = constants
     return job
 
 
@@ -159,7 +186,7 @@ def check_design(fsf, job):
                             ("motionevs", 0), ("npts", job["nvol"]), ("tr", job["tr"])):
         values = re.findall(r'^set fmri\(' + field + r'\)\s+"?([0-9.]+)"?\s*$', text, re.M)
         require(len(values) == 1 and math.isclose(float(values[0]), expected, abs_tol=1e-5),
-                f"{job['key']}: unexpected {field}: {values}")
+                f"{job['key']}: unexpected {field}: {values}, expected {expected}")
     if job["task"] in ("trust", "sharedreward"):
         from afni6_models import additional_design
         return additional_design(fsf, job)
@@ -169,7 +196,7 @@ def check_design(fsf, job):
     return diag
 
 
-def render(job, log, lock_fds):
+def compile_design(job, log, lock_fds):
     # The task renderers know the EV layouts. Only their activation FSFs are
     # used, never their default 5-mm FEAT launch or legacy output locations.
     fsf = Path(job["rendered"])
@@ -195,6 +222,9 @@ def render(job, log, lock_fds):
     folder = scratch / f"sub-{sub}/ses-{ses}"
     original, = folder.glob(f"L1_*_run-{run}.fsf")
     text = original.read_text()
+    if task == "ugr":
+        text, count = re.subn(r"^set fmri\(tr\) 1\.6150*$", f"set fmri(tr) {job['tr']:.6f}", text, flags=re.M)
+        require(count == 1, "Unexpected UGR template timing field")
     dest = Path(job["output"]).with_suffix("")
     old = folder / dest.name.replace("_sm-0", "_smTo-6" if direct else "_sm-5")
     for old_line, replacement in [
@@ -207,10 +237,16 @@ def render(job, log, lock_fds):
     fsf.write_text(text)
     subprocess.run(["feat_model", str(fsf.with_suffix("")), job["confounds"]],
                    cwd=fsf.parent, stdout=log, stderr=subprocess.STDOUT, check=True, pass_fds=lock_fds)
-    return check_design(fsf, job)
+    return fsf
+
+
+def render(job, log, lock_fds):
+    require(not job.get("diagnostic_only"), "Diagnostic design is not a fit")
+    return check_design(compile_design(job, log, lock_fds), job)
 
 
 def verify_ready(job):
+    require(not job.get("diagnostic_only"), "Diagnostic design is not a fit")
     base.verify_signatures(job["inputs"])
     require(measure.digest(Path(job["rendered"])) == job["fsf_sha256"],
             f"{job['key']}: preflighted design changed")

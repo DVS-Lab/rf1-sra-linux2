@@ -88,6 +88,61 @@ not a guarantee of estimability, completed fits, or final paper Ns:
    blocks its pair and results in a nonzero family exit, even when other
    fits succeed. Do not interpret a technical failure as a single-run visit.
 
+## Targeted UGR recovery (December 16)
+
+Both findings occurred **before** FEAT fitting. The task checkout is
+frozen; do not pull it or edit its template. No participant or imaging
+exclusion is implied.
+
+* 10817 session 01 UGR 1: [historical timing audit](../qc/tedana_audit/current_runs.tsv)
+  records 240 volumes at 1.710 s, not the model-3 default 1.615 s.
+  This is a 22.8 s difference in modeled duration. Only render a
+  non-default UGR TR when the BIDS echo-2 sidecar and raw, fMRIPrep and
+  AFNI headers agree. Fit only the approved 17-contrast single-run L1.
+  There is no second UGR input for this visit. Other tasks are unchanged.
+* 11031 session 01 UGR 1: all 48 trials responded. Each of the three
+  social/high (endowment 32) trials has offer 3. Its centered EV6 is
+  identically zero, **not** a timing mismatch. Do not replace it with
+  artificial variation or accept zeroed contrast weights from feat_model.
+  The task template uses EV6 in COPEs 6, 11, 12, 14, 15 and 17.
+  Matched source events and synthetic nuisance columns yielded 11
+  estimable run-1 contrasts and 17 for run 2. The isolated Linux2 check
+  tests the intended weights against the live design including nuisance
+  columns and intercept. It verifies the existing run-2 fit, but does
+  not fit run 1, pool the two runs, or select a downstream run policy.
+
+The historical raw UGR numbers 0 and 1 correspond to BIDS runs 1 and 2.
+Regenerated event-file hashes matched the [events audit](../qc/events/results/run_response_qc.tsv).
+The recovery checks the same hashes. It waits for both original locks,
+preserves the original failed status for provenance and writes a separate
+`derivatives/afni6-stats-v1/ugr/recovery/ugr-resolution.json`. The
+original launcher will still report a nonzero exit for UGR. Check other
+family records independently. A partial or changed FEAT directory is not
+overwritten. This is not a request to rerun the full launch.
+
+```bash
+(
+set -euo pipefail
+umask 0000
+cd /ZPOOL/data/projects/rf1-sra-linux2
+git fetch origin main
+REV=$(git rev-parse FETCH_HEAD)
+DIR=$(mktemp -d "$PWD/work/ugr-recovery.XXXXXXXX")
+git archive "$REV" code | tar -xf - -C "$DIR"
+STAMP=ugr-recovery-$(date +%Y%m%d-%H%M%S)
+LOG="$PWD/logs/runs/$STAMP.nohup.out"
+PY=/ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+export GIT_TERMINAL_PROMPT=0
+nohup setsid -f -w bash code/run_logged.sh --label "$STAMP" --include-full-log --publish -- \
+  env AFNI6_STATS_REV="$REV" "$PY" -u "$DIR/code/run_afni6_stats.py" ugr-recovery \
+  --project "$PWD" --launch </dev/null >"$LOG" 2>&1 &
+echo "Detached waiter PID=$! log=$LOG"
+sleep 4
+tail -12 "$LOG"
+)
+```
+
 ## Locations
 
 - Registry: `rf1-sra-linux2/derivatives/afni6-v1/inputs.tsv`.
