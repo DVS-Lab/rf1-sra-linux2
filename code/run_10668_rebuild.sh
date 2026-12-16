@@ -38,10 +38,10 @@ bash check_warpkit.sh --sublist "$sublist"
 "$python" addIntendedFor.py --sublist "$sublist"
 for ses in 01 02; do
   if [[ -d "${PROJECT_ROOT}/bids/sub-10668/ses-${ses}" ]]; then
-    bash mriqc.sh 10668 "$ses"
+    bash mriqc.sh --legacy 10668 "$ses"
   fi
 done
-bash check_mriqc.sh --sublist "$sublist"
+bash check_mriqc.sh --legacy --sublist "$sublist"
 bash fmriprep.sh 10668
 bash check_fmriprep.sh --sublist "$sublist"
 

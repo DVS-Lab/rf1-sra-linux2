@@ -271,7 +271,8 @@ def load_smoothness(project: Path, record: dict[str, str]) -> tuple[dict, list[P
             row["smoothness_status"] = "ambiguous_mriqc_json"
         return row, []
     path = (project / names[0]).resolve()
-    if Path(names[0]).is_absolute() or not path.is_relative_to(project / "derivatives/mriqc"):
+    roots = (project / "derivatives/mriqc", project / "derivatives/mriqc-26.1.1")
+    if Path(names[0]).is_absolute() or not any(path.is_relative_to(root) for root in roots):
         raise ValueError("MRIQC JSON path escapes canonical derivative root")
     prefix = f"sub-{record['subject']}_ses-{record['session']}_task-{record['task']}_run-{record['run']}_"
     if not path.name.startswith(prefix) or not path.name.endswith("bold.json"):

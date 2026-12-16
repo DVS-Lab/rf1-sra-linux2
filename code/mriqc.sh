@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: bash mriqc.sh [--dry-run] SUBJECT SESSION
+Usage: bash mriqc.sh [--dry-run] [--legacy] SUBJECT SESSION
 USAGE
 }
 
@@ -12,9 +12,14 @@ scriptdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 source "${scriptdir}/pipeline_common.sh"
 rf1_load_config
 
+legacy=0
 dry_run=0
 while (($#)); do
   case "$1" in
+    --legacy)
+      legacy=1
+      shift
+      ;;
     --dry-run)
       dry_run=1
       shift
@@ -40,6 +45,23 @@ fi
 
 sub="$1"
 ses="$2"
+# Isolated repair projects carry a frozen 24.0.2 output contract.
+if [[ -f "${PROJECT_ROOT}/repair.json" ]]; then legacy=1; fi
+if ((!legacy)); then
+  export MRIQC_IMAGE SCRATCH_ROOT TEMPLATEFLOW_HOME MRIQC_NPROCS MRIQC_OMP_NTHREADS MRIQC_MEM_GB
+  RF1_USER="$(whoami)"
+  export RF1_USER
+  opts=()
+  if ((dry_run)); then opts+=(--dry-run); fi
+  if [[ -d "${SOURCEDATA_EXCLUSIONS_ROOT}/Smith-SRA-${sub}" ]]; then
+    echo "Source exclusion, skipping subject."
+    exit 0
+  fi
+  exec python3 "$scriptdir/mriqc26.py" participant "$sub" "$ses" "${opts[@]}"
+fi
+
+# Historical, isolated repair workflows are pinned to their original release.
+MRIQC_IMAGE="${TOOLS_ROOT}/mriqc-24.0.2.simg"
 bidsdir="${PROJECT_ROOT}/bids"
 outdir="${PROJECT_ROOT}/derivatives/mriqc"
 scratch="${SCRATCH_ROOT}/$(whoami)/mriqc-sub-${sub}-ses-${ses}"

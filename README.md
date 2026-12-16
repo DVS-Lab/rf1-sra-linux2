@@ -176,7 +176,7 @@ chmod -R a+rwX qc/events/results
 | --- | --- |
 | HeuDiConv | `/ZPOOL/data/tools/heudiconv-1.4.0.sif` |
 | PyDeface | `/ZPOOL/data/tools/anaconda/tug87422/envs/pydeface-2.1/bin/pydeface` |
-| MRIQC | `/ZPOOL/data/tools/mriqc-24.0.2.simg` |
+| MRIQC | `/ZPOOL/data/tools/mriqc-26.1.1.sif` |
 | fMRIPrep | `/ZPOOL/data/tools/fmriprep-25.2.5.simg` |
 | Warpkit | `/ZPOOL/data/tools/anaconda/tug87422/envs/warpkit-1.4.0/bin/wk-medic`; legacy fallback: `/ZPOOL/data/tools/warpkit.sif` with `WARPKIT_BACKEND=apptainer` |
 | TEDANA | `/ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/tedana` |
@@ -641,6 +641,43 @@ subjects run at once and divides the Linux2 fMRIPrep resource budget across
 those jobs before passing `--nprocs`, `--omp-nthreads`, and `--mem` into
 fMRIPrep. MRIQC, fMRIPrep, TEDANA, fieldmap metadata, and confound outputs
 still require visual and scientific review on Linux2.
+
+## MRIQC 26.1.1 on Linux2
+
+The default participant run covers available T1w, FLAIR, magnitude BOLD and
+DWI scans in each visit. Use complete BIDS inputs, including DWI gradient
+tables. Install the pinned image once. From the project root with `SUBLIST`
+pointing to a private list of five-digit IDs, one per line, run
+
+```bash
+image=/ZPOOL/data/tools/mriqc-26.1.1.sif
+[[ -s "$image" ]] || apptainer pull "$image" docker://nipreps/mriqc:26.1.1
+bash code/run_mriqc.sh --sublist "$SUBLIST" --jobs 2 --dry-run
+bash code/run_mriqc.sh --sublist "$SUBLIST" --jobs 2
+bash code/check_mriqc.sh --sublist "$SUBLIST"
+bash code/flair-metrics.sh "$SUBLIST"
+```
+
+For a structural-only pass, export `RF1_MRIQC_MODALITIES="T1w FLAIR"` for
+both the run and the checker. Unset it before routine processing. The wrapper
+mounts BIDS read-only, disables metric submission and telemetry, and uses
+separate scratch and output directories. It checks native Parquet, metadata
+and the local flat JSON export for each scan. A completed session is skipped.
+All MRIQC outputs and review worksheets stay on Linux2.
+
+The final command prints a fresh `structural-review-*.tsv` path under
+`derivatives/mriqc-26.1.1`. Check missing inputs separately from failed QC
+jobs. Review each T1w and FLAIR candidate against scans from the same scanner
+and protocol. Check motion, contrast, coverage, artifacts and downstream
+segmentation or alignment before recording a decision and reason. A metric
+outlier prompts inspection. Use an adequate alternative scan when available,
+and limit any exclusion to affected measures and visits.
+
+Keep `derivatives/mriqc` and the 24.0.2 image for reproducibility and historic
+repairs. The run QC builder uses the new directory once present. Finish the
+cohort before rebuilding the canonical report, or set `RF1_MRIQC_LEGACY=1`
+for a historical build. Each build reads one MRIQC release throughout.
+See [MRIQC release notes](https://mriqc.readthedocs.io/en/26.1.1/changes.html).
 
 ## Full-Cohort Imaging QC
 

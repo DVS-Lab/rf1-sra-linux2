@@ -26,7 +26,7 @@ rf1_load_config() {
 
   HEUDICONV_IMAGE="${TOOLS_ROOT}/heudiconv-1.4.0.sif"
   PYDEFACE_CMD="${PYDEFACE_CMD:-${TOOLS_ROOT}/anaconda/tug87422/envs/pydeface-2.1/bin/pydeface}"
-  MRIQC_IMAGE="${TOOLS_ROOT}/mriqc-24.0.2.simg"
+  MRIQC_IMAGE="${MRIQC_IMAGE:-${TOOLS_ROOT}/mriqc-26.1.1.sif}"
   MRIQC_NPROCS="${MRIQC_NPROCS:-8}"
   MRIQC_OMP_NTHREADS="${MRIQC_OMP_NTHREADS:-4}"
   MRIQC_MEM_GB="${MRIQC_MEM_GB:-20}"

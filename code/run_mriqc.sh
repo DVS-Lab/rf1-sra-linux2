@@ -41,6 +41,7 @@ while (($#)); do
   esac
 done
 
+[[ "$max_jobs" =~ ^[1-9][0-9]*$ ]] || { echo "--jobs must be positive" >&2; exit 2; }
 rf1_require_file "$sublist"
 rf1_require_file "${SCRIPT_DIR}/mriqc.sh"
 echo "Using subject list: $sublist"

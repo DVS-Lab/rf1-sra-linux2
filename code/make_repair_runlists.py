@@ -167,43 +167,23 @@ def add_bids_issues(
 def add_mriqc_issues(issues: list[Issue], project_root: Path, subjects: list[str]) -> set[str]:
     needs_repair: set[str] = set()
     bids_root = project_root / "bids"
-    mriqc_root = project_root / "derivatives" / "mriqc"
+    import mriqc26
+    mriqc_root = project_root / "derivatives" / mriqc26.DIRECTORY
     for subject in subjects:
         subject_dir = bids_root / f"sub-{subject}"
         if not subject_dir.is_dir():
             needs_repair.add(subject)
             add_issue(issues, subject, "mriqc", path=subject_dir, message="BIDS subject missing")
             continue
-        subject_had_inputs = False
-        for session_dir in sorted(subject_dir.glob("ses-*")):
-            inputs = sorted((session_dir / "func").glob("*_echo-2_part-mag_bold.nii.gz"))
-            if not inputs:
-                needs_repair.add(subject)
-                add_issue(
-                    issues,
-                    subject,
-                    "mriqc",
-                    session=session_dir.name.removeprefix("ses-"),
-                    path=session_dir / "func",
-                    message="no echo-2 magnitude BOLD inputs found",
-                )
-                continue
-            subject_had_inputs = True
-            for bold in inputs:
-                rel = bold.relative_to(subject_dir)
-                expected = mriqc_root / f"sub-{subject}" / rel.with_suffix("").with_suffix(".json")
-                if not expected.is_file():
-                    needs_repair.add(subject)
-                    add_issue(
-                        issues,
-                        subject,
-                        "mriqc",
-                        session=session_dir.name.removeprefix("ses-"),
-                        path=expected,
-                        message="MRIQC JSON missing",
-                    )
-        if not subject_had_inputs:
+        visits = sorted(subject_dir.glob("ses-*"))
+        if not visits:
             needs_repair.add(subject)
+            add_issue(issues, subject, "mriqc", path=subject_dir, message="BIDS sessions missing")
+        for folder in visits:
+            ses = folder.name.removeprefix("ses-")
+            for path, message in mriqc26.issues(bids_root, mriqc_root, subject, ses, mriqc26.selection()):
+                needs_repair.add(subject)
+                add_issue(issues, subject, "mriqc", session=ses, path=path, message=message)
     return needs_repair
 
 

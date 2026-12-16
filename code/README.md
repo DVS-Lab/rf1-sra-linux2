@@ -48,7 +48,7 @@ can still write to its own `bids/`, `derivatives/`, and `logs/` trees.
 | 6 | `fmriprep_geometry.py` | nibabel, ANTs in the pinned fMRIPrep container | Every non-echo volumetric MNI fMRIPrep BOLD | Audit reports; reviewed in-place canonical repairs plus preserved originals/provenance | Audit is read-only. Repair requires `--apply`, never targets BIDS, and atomically replaces only audited fMRIPrep outliers. |
 | 7 | `run_tedana.sh` | `tedana.sh` | fMRIPrep echo outputs, BIDS echo metadata | `derivatives/tedana` | Logs missing optional runs under `logs/`. |
 | 8 | `genTedanaConfounds.py` | pandas | fMRIPrep confounds, TEDANA mixing/metrics | `derivatives/fsl/confounds_tedana` | Atomic TSV writes; row-count validation. |
-| 9 | `run_mriqc.sh` | `mriqc.sh` | BIDS data | `derivatives/mriqc` | Container run only; no raw-source edits. |
+| 9 | `run_mriqc.sh` | `mriqc.sh` | BIDS data | `derivatives/mriqc-26.1.1` | Read-only BIDS mount and local IQM export. |
 | 10 | `mriqc_group.sh` | MRIQC container | Completed participant MRIQC outputs | MRIQC group report | Cohort-level step; run after the full participant batch completes. |
 | 11 | `build_run_qc.py` | BIDS, MRIQC, fMRIPrep, TEDANA, and `qc/qc_policy.json` | Tracked canonical TSV/JSON, four workbooks, four histograms, and fixed coverage target under `qc/` | Cohort-level builder/checker; source exclusions are omitted by default, missing metrics remain incomplete, and canonical replacement requires `--overwrite`. |
 | 12 | `build_scanner_era_qc.py` | Canonical `qc/run_qc.tsv`, `qc/thresholds.tsv`, and BIDS echo-2 magnitude sidecars | Tracked run/summary TSVs, report, provenance, and task/session-specific era figures under `qc/scanner_era/` | Descriptive extension only; preserves task/session thresholds and fails closed on missing/unknown eras or legacy pooled thresholds. |
@@ -202,7 +202,7 @@ visits are checked for expected BOLD files, task-series conflicts and events
 before installation. Existing visits are skipped, not revalidated. Holds return
 nonzero after attempting the other visits. Inspect each held subject's log under
 the work directory; never overwrite a visit that failed only the post-check.
-`bids-passed.txt` lists only newly installed visits that passed `check_bids.sh`
+The intake file **bids-passed.txt** lists only newly installed visits that passed `check_bids.sh`
 in this invocation. No derivative processing, exclusions or QC changes.
 
 For one new visit while a separate `run_wave2_processing.py` batch owns the
@@ -236,7 +236,7 @@ umask 0000
   work/wave2-intake-20261214-112353 11085:2 11177:1 11192:2 11201:2
 ```
 
-The roster must exactly match `bids-passed.txt`. Use `--also INTAKE SUBJECT:UGR_RUNS`
+The roster must exactly match the generated **bids-passed.txt**. Use `--also INTAKE SUBJECT:UGR_RUNS`
 for one extra independently verified visit. Each list must match separately;
 neither intake is edited. Check current source exclusions,
 inventory, echoes, sidecars and events before launch. Processing uses ses-02
@@ -368,7 +368,7 @@ bash code/start_afni6.sh
    presence of a Git log. It prepares or resumes the 19 activation fits. Only
    after all passes, `--prepare-l2` uses the task templates with the exact
    verified `sm-0` paths and no further smoothing. See
-   `derivatives/wave2-no-tedana-afni6-v1/l2-preflight/plan.json`: four UGR
+   the generated **derivatives/wave2-no-tedana-afni6-v1/l2-preflight/plan.json** for four UGR
    fixed-effects means, five Social Doors/Doors means, and one UGR run-1 L1
    carry-forward (11177). No L2 fits or subtraction are run. The means are
    **not** the Social Doors minus Doors contrast.
@@ -621,16 +621,16 @@ authorize a repair or establish a preprocessing failure.
 - Status: Production worker.
 - Purpose: Run one subject/session through MRIQC.
 - Inputs: BIDS data, MRIQC container, TemplateFlow, and scratch.
-- Outputs: `derivatives/mriqc` participant reports and JSON files.
+- Outputs: `derivatives/mriqc-26.1.1` reports, native IQM Parquet files, metadata and private JSON exports.
 - Typical command: normally called by `run_mriqc.sh`.
 - Checker: `check_mriqc.sh`.
-- Notes: Participant MRIQC should complete before cohort-level group MRIQC.
+- Notes: `mriqc26.py` checks available T1w, FLAIR, magnitude BOLD and DWI inputs. See the [versioned workflow](../README.md#mriqc-2611-on-linux2) for installation, selective runs and legacy QC.
 
 ### `mriqc_group.sh`
 - Status: Cohort-level production step.
 - Purpose: Run the MRIQC group report after participant MRIQC is complete.
 - Inputs: Completed participant-level MRIQC outputs.
-- Outputs: MRIQC group report under `derivatives/mriqc`.
+- Outputs: MRIQC group report under `derivatives/mriqc-26.1.1`.
 - Typical command: run `mriqc_group.sh` with Bash.
 - Checker: Inspect group report and cohort QC outputs.
 - Notes: Run with full-batch/cohort review, not during routine new-subject validation.
@@ -882,7 +882,7 @@ be tracked. See [the command and limits](../docs/task-availability-reconciliatio
 
 ### `check_mriqc.sh`
 - Status: Checker.
-- Purpose: Report missing MRIQC JSON outputs for BIDS BOLD inputs.
+- Purpose: Check versioned MRIQC products for each selected BIDS scan, including repeated acquisitions.
 - Inputs: Subject list, BIDS tree, and MRIQC derivatives.
 - Outputs: Terminal pass/fail summary.
 - Typical command: `bash check_mriqc.sh --sublist "$SUBLIST"`.
@@ -1017,12 +1017,11 @@ be tracked. See [the command and limits](../docs/task-availability-reconciliatio
 
 ### `flair-metrics.sh`
 - Status: Optional anatomical QC helper.
-- Purpose: Build FLAIR metric summaries.
-- Inputs: FLAIR/anatomical derivatives.
-- Outputs: Metric tables.
-- Typical command: run only for anatomical QC workflows.
-- Checker: Review generated summaries.
-- Notes: Not part of the routine fMRI preprocessing path.
+- Purpose: Prepare a new private T1w and FLAIR worksheet with scan-level metrics and blank review fields.
+- Inputs: Subject list, BIDS inventory and MRIQC 26.1.1 products.
+- Outputs: A separate `structural-review-*.tsv` in the versioned derivative directory for each invocation.
+- Typical command: `bash flair-metrics.sh "$SUBLIST"`.
+- Notes: Review missing inputs, incomplete outputs and visual quality separately. No automatic exclusions.
 
 ### `flair-outliers.sh`
 - Status: Optional anatomical QC helper.
@@ -1175,7 +1174,7 @@ reading the same source DICOMs and containers.
 | Tool/container directory | `/ZPOOL/data/tools` |
 | HeuDiConv | `/ZPOOL/data/tools/heudiconv-1.4.0.sif` |
 | PyDeface | `/ZPOOL/data/tools/anaconda/tug87422/envs/pydeface-2.1/bin/pydeface` |
-| MRIQC | `/ZPOOL/data/tools/mriqc-24.0.2.simg` |
+| MRIQC | `/ZPOOL/data/tools/mriqc-26.1.1.sif` |
 | fMRIPrep | `/ZPOOL/data/tools/fmriprep-25.2.5.simg` |
 | Warpkit | `/ZPOOL/data/tools/anaconda/tug87422/envs/warpkit-1.4.0/bin/wk-medic`; legacy fallback `/ZPOOL/data/tools/warpkit.sif` |
 | TemplateFlow | `/ZPOOL/data/tools/templateflow` |

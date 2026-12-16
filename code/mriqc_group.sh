@@ -30,34 +30,9 @@ while (($#)); do
   esac
 done
 
-bidsdir="${PROJECT_ROOT}/bids"
-outdir="${PROJECT_ROOT}/derivatives/mriqc"
-scratch="${SCRATCH_ROOT}/$(whoami)/mriqc-group"
-
-export APPTAINERENV_TEMPLATEFLOW_HOME=/opt/templateflow
-
-cmd=(
-  apptainer run --cleanenv
-  -B "${TEMPLATEFLOW_HOME}:/opt/templateflow"
-  -B "${bidsdir}:/data"
-  -B "${outdir}:/out"
-  -B "${scratch}:/scratch"
-  "$MRIQC_IMAGE"
-  /data /out group
-  --modalities bold
-  -w /scratch
-)
-
-printf 'MRIQC group command:'
-printf ' %q' "${cmd[@]}"
-printf '\n'
-if ((dry_run)); then
-  echo "Dry run: not launching MRIQC group report."
-  exit 0
-fi
-
-rf1_require_dir "$bidsdir"
-rf1_require_dir "$outdir"
-rf1_require_file "$MRIQC_IMAGE"
-mkdir -p "$outdir" "$scratch"
-"${cmd[@]}"
+export MRIQC_IMAGE SCRATCH_ROOT TEMPLATEFLOW_HOME MRIQC_NPROCS MRIQC_OMP_NTHREADS MRIQC_MEM_GB
+RF1_USER="$(whoami)"
+export RF1_USER
+opts=()
+if ((dry_run)); then opts+=(--dry-run); fi
+exec python3 "$scriptdir/mriqc26.py" group "${opts[@]}"

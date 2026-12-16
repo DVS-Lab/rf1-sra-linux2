@@ -577,6 +577,14 @@ def build_socialdoors_pairs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def active_mriqc(project_root: Path) -> Path:
+    """Choose a single series for a whole report, never per-run fallback."""
+    modern = project_root / "derivatives/mriqc-26.1.1"
+    if modern.is_dir() and os.environ.get("RF1_MRIQC_LEGACY") != "1":
+        return modern
+    return project_root / "derivatives/mriqc"
+
+
 def build_rows(
     project_root: Path,
     policy: dict[str, Any],
@@ -586,7 +594,7 @@ def build_rows(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     tasks = set(policy["task_map"])
     bids_root = project_root / "bids"
-    mriqc_root = project_root / "derivatives" / "mriqc"
+    mriqc_root = active_mriqc(project_root)
     tedana_root = project_root / "derivatives" / "tedana"
     fmriprep_root = project_root / "derivatives" / "fmriprep"
     inventory, excluded = inventory_bids_runs(
@@ -1054,7 +1062,7 @@ def run_build(args: argparse.Namespace) -> int:
             "coverage": coverage_provenance,
             "derivatives": {
                 "mriqc": generated_by(
-                    project_root / "derivatives" / "mriqc", project_root
+                    active_mriqc(project_root), project_root
                 ),
                 "fmriprep": generated_by(
                     project_root / "derivatives" / "fmriprep", project_root

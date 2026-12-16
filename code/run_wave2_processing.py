@@ -15,6 +15,7 @@ import tempfile
 import nibabel as nib
 
 from check_wave2_stage import check_images
+from mriqc26 import DIRECTORY
 from make_repair_runlists import DEFAULT_EXCLUSIONS_ROOT, PROJECT_ROOT
 from participants import exclusions
 from pipeline_utils import tedana_expected_outputs
@@ -64,7 +65,7 @@ def plan_batch(root, intake, specs, also, excluded_root):
 
 
 def iqm(root, sub, stem):
-    return root / "derivatives/mriqc" / f"sub-{sub}/ses-02/func/{stem}_echo-2_part-mag_bold.json"
+    return root / "derivatives" / DIRECTORY / f"sub-{sub}/ses-02/func/{stem}_echo-2_part-mag_bold.json"
 
 
 def verify_products(root, runs):
@@ -108,12 +109,10 @@ def process(root, out, runs, excluded_root):
         "--source-root", os.environ.get("SOURCEDATA_ROOT", "/ZPOOL/data/sourcedata/sourcedata/rf1-sra"))
     if (out / "wave2_fmriprep-ready.txt").read_text().splitlines() != sorted(runs):
         raise ValueError(f"Prerequisite mismatch; inspect {out}/wave2_missing-paths.tsv")
-    for sub, stems in runs.items():
-        if all(iqm(root, sub, stem).is_file() for stem in stems):
-            print(f"SKIP sub-{sub} ses-02: all MRIQC JSON files present")
-        else:
-            run("bash", "code/mriqc.sh", sub, "02")
-    run("bash", "code/check_mriqc.sh", *batch)
+    for sub in runs:
+        # The participant runner checks each selected modality before resuming.
+        run("bash", "code/mriqc.sh", sub, "02")
+    run("bash", "code/check_mriqc.sh", *batch, "--session", "02")
     run("bash", "code/run_fmriprep.sh", *batch, "--wave2-func", "--jobs", "2")
     run("bash", "code/check_fmriprep.sh", *batch)
     verify_products(root, runs)
