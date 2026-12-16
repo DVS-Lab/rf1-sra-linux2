@@ -92,11 +92,11 @@ def smooth_input(state, row, contract, *, check_band=True):
     return smooth.result_path(after, row) / smooth.image_name(row), initial, achieved
 
 
-def prepare(root, state, key, contract):
+def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None):
     sub, ses, task, run = key
     row = dict(zip(audit.KEY, key))
     name = measure.label(row)
-    repo = "ugr" if task == "ugr" else "socdoors"
+    repo = "socdoors" if task in ("doors", "socialdoors") else task
     task_root = root.parent / f"rf1-sra-{repo}"
     model = 3 if task == "ugr" else 1
     paths = audit.input_paths(root, *key)
@@ -104,7 +104,12 @@ def prepare(root, state, key, contract):
     mask = original.with_name(original.name.replace("_desc-preproc_bold.", "_desc-brain_mask."))
     source = original.with_name(f"{name}_part-mag_desc-confounds_timeseries.tsv")
     conf = state / "confounds" / f"{name}_desc-FmriprepOnlyConfounds.tsv"
-    frame = base.base_confounds(source)
+    if staged_input is None:
+        frame = base.base_confounds(source)
+    else:
+        # Historical fMRIPrep can have fewer than six aCompCor components.
+        from finish_no_tedana import base_confounds
+        frame = base_confounds(source)
     base.validate_alignment(frame, original)
     if not conf.exists():
         base.atomic_write_tsv(frame, conf, preserve_existing=True)
@@ -114,24 +119,37 @@ def prepare(root, state, key, contract):
     require(set(states.values()) == {"present"}, f"{name}: unavailable input {states}")
     nvol, tr, _, issues = audit.validate_inputs(paths, states, task)
     require(not issues, f"{name}: {issues}")
-    active = ev.validate_evs(task_root, key, nvol * tr, paths["events"])
-    staged = ev.validate_evs(root / EV_BATCH / repo, key, nvol * tr, paths["events"])
-    require({p.name: p.read_bytes() for p in active} == {p.name: p.read_bytes() for p in staged},
-            f"{name}: EVs differ from verified batch")
-    row.update(input_bold=str(original), input_mask=str(mask))
-    bold, initial, achieved = smooth_input(state, row, contract)
+    ev_root = task_root if staged_input is None else state
+    if task in ("trust", "sharedreward"):
+        from afni6_models import additional_evs
+        ev_inputs = additional_evs(ev_root, key, paths["events"])
+    else:
+        active = ev.validate_evs(ev_root, key, nvol * tr, paths["events"])
+        ev_inputs = base.ev_paths(ev_root, row)
+    if staged_input is None:
+        staged = ev.validate_evs(root / EV_BATCH / repo, key, nvol * tr, paths["events"])
+        require({p.name: p.read_bytes() for p in active} == {p.name: p.read_bytes() for p in staged},
+                f"{name}: EVs differ from verified batch")
+        row.update(input_bold=str(original), input_mask=str(mask))
+        bold, initial, achieved = smooth_input(state, row, contract)
+    else:
+        bold, initial, achieved = staged_input
     base.validate_alignment(frame, bold)
-    output = task_root / f"derivatives/{VARIANT}/sub-{sub}/ses-02/L1_task-{task}_ses-02_model-{model}_type-act_run-{run}_sm-0.feat"
+    output = task_root / f"derivatives/{variant}/sub-{sub}/ses-{ses}/L1_task-{task}_ses-{ses}_model-{model}_type-act_run-{run}_sm-0.feat"
     require(output.resolve() == output, f"Unexpected output symlink: {output}")
     scripts = [task_root / "code/L1stats.sh", task_root / "code/project_config.sh",
                task_root / f"templates/L1_task-{task}_model-{model}_type-act.fsf"]
     inputs = [*paths.values(), source, mask, bold, bold.parent / "receipt.json",
-              *base.ev_paths(task_root, row), *scripts]
-    return dict(zip(audit.KEY, key)) | dict(
+              *ev_inputs, *scripts]
+    job = dict(zip(audit.KEY, key)) | dict(
         key=name, root=str(task_root), output=str(output), bold=str(bold), original=str(original),
         confounds=str(conf), columns=list(frame), tr=tr, nvol=nvol, model=model,
         inputs=[base.signature(p) for p in inputs], before_mm=initial, after_mm=achieved,
         rendered=str(state / "designs" / name / "target6.fsf"))
+    if staged_input is not None:
+        job["ev_root"] = str(ev_root / "derivatives/fsl/EVfiles")
+        job["events"] = str(paths["events"])
+    return job
 
 
 def check_design(fsf, job):
@@ -142,6 +160,9 @@ def check_design(fsf, job):
         values = re.findall(r'^set fmri\(' + field + r'\)\s+"?([0-9.]+)"?\s*$', text, re.M)
         require(len(values) == 1 and math.isclose(float(values[0]), expected, abs_tol=1e-5),
                 f"{job['key']}: unexpected {field}: {values}")
+    if job["task"] in ("trust", "sharedreward"):
+        from afni6_models import additional_design
+        return additional_design(fsf, job)
     diag = base.validate_design(fsf.with_suffix(".mat"), fsf.with_suffix(".con"), job)
     required = (11 if job["task"] == "ugr" else 4) + len(job["columns"])
     require(diag["design_columns"] == required, "Unexpected FEAT task/nuisance column count")
@@ -155,25 +176,31 @@ def render(job, log, lock_fds):
     fsf.parent.mkdir(parents=True, exist_ok=True)
     repo = Path(job["root"])
     scratch = fsf.parent / "render"
-    env = dict(os.environ, RF1_SRA_UPSTREAM_ROOT=str(repo.parent / "rf1-sra-linux2"),
-               FSL_DERIVATIVES_ROOT=str(scratch),
-               EV_FILES_ROOT=str(repo / "derivatives/fsl/EVfiles"))
     sub, ses, task, run = audit.key(job)
+    if task in ("trust", "sharedreward"):
+        # These two wrappers derive the EV path from the derivative root.
+        scratch = Path(job["ev_root"]).parent
+    env = dict(os.environ, RF1_SRA_UPSTREAM_ROOT=str(repo.parent / "rf1-sra-linux2"),
+               RF1_SRA_ALLOW_EXTERNAL_FSL_DERIVATIVES_ROOT="1", TARGET_FWHM_MM="6",
+               FSL_DERIVATIVES_ROOT=str(scratch),
+               EV_FILES_ROOT=job.get("ev_root", str(repo / "derivatives/fsl/EVfiles")))
     cmd = ["bash", "code/L1stats.sh", sub, run, "0"]
-    if task != "ugr":
+    if task in ("socialdoors", "doors"):
         cmd.append(task)
-    cmd += ["--session", ses, "--bold", job["original"], "--confounds", job["confounds"], "--render-only"]
+    direct = task == "sharedreward"
+    source = job["bold"] if direct else job["original"]
+    cmd += ["--session", ses, "--bold", source, "--confounds", job["confounds"], "--render-only"]
     subprocess.run(cmd, cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT,
                    check=True, pass_fds=lock_fds)
     folder = scratch / f"sub-{sub}/ses-{ses}"
-    original, = folder.glob("L1_*.fsf")
+    original, = folder.glob(f"L1_*_run-{run}.fsf")
     text = original.read_text()
     dest = Path(job["output"]).with_suffix("")
-    old = folder / dest.name.replace("_sm-0", "_sm-5")
+    old = folder / dest.name.replace("_sm-0", "_smTo-6" if direct else "_sm-5")
     for old_line, replacement in [
-        ('set fmri(smooth) 5', 'set fmri(smooth) 0'),
+        (f'set fmri(smooth) {0 if direct else 5}', 'set fmri(smooth) 0'),
         (f'set fmri(outputdir) "{old}"', f'set fmri(outputdir) "{dest}"'),
-        (f'set feat_files(1) "{job["original"]}"', f'set feat_files(1) "{job["bold"]}"'),
+        (f'set feat_files(1) "{source}"', f'set feat_files(1) "{job["bold"]}"'),
     ]:
         require(text.splitlines().count(old_line) == 1, f"Unexpected task template: {old_line}")
         text = text.replace(old_line, replacement)
@@ -191,7 +218,14 @@ def verify_ready(job):
     require(not list(output.parent.glob(output.stem + "+*.feat")), f"Alternate FEAT directory: {output}")
     if os.path.lexists(output):
         require(base.completion(job).is_file(), f"Unverified FEAT directory preserved: {output}")
-        base.verified_complete(job)
+        if job.get("task") in ("trust", "sharedreward"):
+            from afni6_models import additional_outputs
+            saved = json.loads(base.completion(job).read_text())
+            require(saved["job"] == job, "Existing variant belongs to different inputs")
+            base.verify_signatures(saved["outputs"])
+            additional_outputs(job)
+        else:
+            base.verified_complete(job)
         check_design(output / "design.fsf", job)
         return True
     return False
@@ -199,6 +233,10 @@ def verify_ready(job):
 
 def preflight(root, state, key, contract, lock_fds):
     job = prepare(root, state, key, contract)
+    return preflight_job(job, state, lock_fds)
+
+
+def preflight_job(job, state, lock_fds):
     output = Path(job["output"])
     output.parent.mkdir(parents=True, exist_ok=True)
     require(os.access(output.parent, os.W_OK | os.X_OK), f"Cannot write to {output.parent}")
@@ -227,7 +265,11 @@ def fit(job, state, lock_fds):
         subprocess.run(["feat", job["rendered"]], cwd=Path(job["rendered"]).parent,
                        stdout=log, stderr=subprocess.STDOUT, check=True, pass_fds=lock_fds)
     base.verify_signatures(job["inputs"])
-    base.validate_output(job)
+    if job["task"] in ("trust", "sharedreward"):
+        from afni6_models import additional_outputs
+        additional_outputs(job, check_maps=True)
+    else:
+        base.validate_output(job)
     diag = check_design(output / "design.fsf", job)
     # As in both task workers, the input is already in MNI space.
     reg = output / "reg"

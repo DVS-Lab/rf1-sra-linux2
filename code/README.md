@@ -451,6 +451,12 @@ partial or conflicting FEAT directories stop a repeat launch without deletion.
   `CHECK PASSED: 19/19`, `COMMAND EXIT: 0` and publication confirmation.
   If only publication fails, retry the printed publisher command, not the fits.
 
+### AFNI6 activation refits
+
+See [December L2 and historical L1/L2](../docs/afni6-stats.md) for the
+detached launcher, fixed-effects definitions, output locations and validation.
+This is an additional activation variant, not a change to paper selections.
+
 ### `plan_source_intake.py`
 
 - Purpose: Quick read-only discovery of newly downloaded session candidates before choosing exact prepdata subject/session commands.
