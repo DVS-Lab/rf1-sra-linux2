@@ -113,6 +113,43 @@ not a guarantee of estimability, completed fits, or final paper Ns:
    blocks its pair and results in a nonzero family exit, even when other
    fits succeed. Do not interpret a technical failure as a single-run visit.
 
+## Trust model-1 reconciliation (December 17)
+
+The [Trust batch](../logs/records/20261216-182637_afni6-stats-20261216-091249-trust.md)
+verified 646 L1s and all 304 possible L2 pairs. The sole failed run was
+11201 ses-01 Trust run 1, before FEAT. Its [structural pass](../qc/trust_analysis/run_eligibility.tsv)
+certifies conversion, not the presence of every condition required for a fit.
+
+Historical raw run 0 reproduced the audited events SHA-256 exactly. Of 42
+scheduled trials, 30 were explicitly unrun, one was interrupted and 11 had
+decision records (nine responses and two misses). Both stranger outcomes were
+defections. No observed event can populate EV9, `outcome_stranger_recip`.
+The activation template gives that EV nonzero weight in COPEs 9, 10 and 12.
+This is not a TR problem (280 volumes at 1.615 s). Do not invent an event,
+use a zero estimate as a measured contrast or claim the other contrasts have
+passed a reduced-model fit. There is no second Trust run for this visit.
+
+Future AFNI6 activation plans report this exact event digest and model as
+held before dispatch. Changed events or contrast definitions require review.
+This does not change the 647-run structural roster, another task/session, or
+the original failure record. No refit is needed for the full model.
+
+To check the private error log and original L1 status against that roster,
+run from Linux2 without updating the working tree. This only publishes a
+supplementary run record; it never starts FEAT or takes a processing lock.
+
+```bash
+(
+set -euo pipefail
+umask 0000
+cd /ZPOOL/data/projects/rf1-sra-linux2
+git fetch origin main
+REV=$(git rev-parse origin/main)
+bash code/run_logged.sh --label trust-11201-model-review --include-full-log --publish -- \
+  bash -euo pipefail -c 'git show "$1:code/review_trust_11201.py" | python3 -' _ "$REV"
+)
+```
+
 ## Targeted UGR recovery (December 16)
 
 Both findings occurred **before** FEAT fitting. The task checkout is

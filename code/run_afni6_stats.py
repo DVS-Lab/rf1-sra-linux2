@@ -17,6 +17,7 @@ import build_afni6_inputs as cohort
 import finish_no_tedana as finish
 import measure_cohort_smoothness as measure
 import prepare_afni6_l2 as l2
+import review_trust_11201
 import run_no_tedana_l1 as base
 import run_wave2_afni6_l1 as wave
 from run_wave2_afni6_l1 import require
@@ -95,6 +96,9 @@ def select(root, family, rows):
             held[key] = "unavailable or unresolved behavioral source"
         elif key not in allowed:
             held[key] = "outside reviewed phase-resolved activation list"
+        elif key == review_trust_11201.KEY:
+            # Source approval is not evidence that all 18 activation contrasts exist.
+            held[key] = review_trust_11201.check_model(root)
     return sorted(candidates - held.keys()), held
 
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -103,6 +104,47 @@ def test_trust_structural_handoff():
     assert not keys & stats.SOURCE_HOLDS
     assert {k[-1] for k in keys if k[0] == "10668"} == {"1"}
     assert ("11201", "01", "trust", "1") in keys
+
+
+def test_trust_partial_run_is_model_only_and_fail_closed(tmp_path, monkeypatch):
+    review = stats.review_trust_11201
+    root = tmp_path / "rf1-sra-linux2"
+    roster = Path(stats.__file__).resolve().parents[1] / "qc/trust_analysis/run_eligibility.tsv"
+    put(root / "qc/trust_analysis/run_eligibility.tsv", roster.read_text())
+    keys = stats.trust_list(root)
+    rows = {k: dict(source="historical") for k in keys}
+    put(root / "bids/participants.tsv", "participant_id\n" +
+        "".join(f"sub-{sub}\n" for sub in sorted({k[0] for k in keys})))
+    put(root / "code/task_availability_holds.tsv", "subject\tsession\ttask\trun\n")
+    events = stats.audit.input_paths(root, *review.KEY)["events"]
+    put(events, "trial_type\nchoice_stranger\noutcome_stranger_defect\n")
+    monkeypatch.setattr(review, "EVENTS_SHA", hashlib.sha256(events.read_bytes()).hexdigest())
+    template = Path("templates/L1_task-trust_model-1_type-act.fsf")
+    target = tmp_path / "rf1-sra-trust" / template
+    put(target, (repo_path("trust") / template).read_text())
+    selected, held = stats.select(root, "trust", rows)
+    assert set(selected) == keys - {review.KEY} and held == {review.KEY: review.REASON}
+    state = root / stats.STATE / "trust"
+    log = state / "logs" / f"{review.STEM}.ev.log"
+    put(log, "ERROR: scientifically required non-miss EV categories are absent: outcome_stranger_recip\n")
+    status = state / "l1-status.json"
+    runs = [dict(key=stats.measure.label(dict(zip(stats.audit.KEY, k)))) for k in selected]
+    put(status, json.dumps(dict(launched=True, failed=[review.KEY], runs=runs)))
+    before = status.read_bytes()
+    review.check_original(root)
+    assert status.read_bytes() == before and stats.trust_list(root) == keys
+    put(status, json.dumps(dict(launched=True, failed=[review.KEY, selected[0]], runs=runs[1:])))
+    with pytest.raises(ValueError, match="failure list"):
+        review.check_original(root)
+    put(log, "ERROR: events file missing\n")
+    with pytest.raises(ValueError, match="original EV error"):
+        review.check_original(root)
+    put(target, target.read_text().replace("con_real12.9", "con_real12.8"))
+    with pytest.raises(ValueError, match="contrasts changed"):
+        stats.select(root, "trust", rows)
+    put(events, "trial_type\noutcome_stranger_recip\n")
+    with pytest.raises(ValueError, match="events changed"):
+        stats.select(root, "trust", rows)
 
 
 @pytest.mark.parametrize("family", list(stats.TASKS))
