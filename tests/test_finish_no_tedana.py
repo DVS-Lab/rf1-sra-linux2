@@ -23,6 +23,7 @@ def complete_l1(job):
     output = Path(job["output"])
     n = 17 if job["task"] == "ugr" else 4
     put(output / "design.fsf", f'set feat_files(1) "{job["bold"]}"\n'
+        f'set fmri(tr) {job["tr"]}\nset fmri(npts) {job["nvol"]}\n'
         f'set confoundev_files(1) "{job["confounds"]}"\n'
         f'set fmri(outputdir) "{str(output)[:-5]}"\nset fmri(temphp_yn) 0\n')
     matrix(output / "design.mat", np.random.default_rng(42).normal(size=(40, n)))
@@ -55,6 +56,7 @@ def setup(tmp_path, monkeypatch, fewer=False):
     oldpaths = finish.audit.input_paths(args.project_root, "12018", "01", "socialdoors", "1")
     for name in ("bids_bold", "bold", "events"):
         shutil.copy2(oldpaths[name], paths[name])
+    put(paths["bids_bold"].with_suffix("").with_suffix(".json"), '{"RepetitionTime":2}')
     source = paths["bold"].parent / "sub-12018_ses-01_task-doors_run-1_part-mag_desc-confounds_timeseries.tsv"
     frame().to_csv(source, sep="\t", index=False)
     for name in ("decision", "win", "loss"):

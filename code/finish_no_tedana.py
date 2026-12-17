@@ -85,13 +85,14 @@ def make_job(args, row):
     model = "3" if task == "ugr" else "1"
     folder = root / f"derivatives/{VARIANT}/sub-{sub}/ses-{ses}"
     output = folder / f"L1_task-{task}_ses-{ses}_model-{model}_type-act_run-{run}_sm-5.feat"
-    code = [root / "code/L1stats.sh", root / "code/project_config.sh",
+    code = [root / "code/L1stats.sh", root / "code/project_config.sh", root / "code/l1_timing.py",
             root / f"templates/L1_task-{task}_model-{model}_type-act.fsf"]
     if any(not p.is_file() for p in code):
         raise ValueError("Missing canonical task code/template")
     if "EV_FILES_ROOT" not in code[1].read_text():
         raise ValueError("Task repository needs EV_FILES_ROOT support")
     return dict(key=stem, subject=sub, session=ses, task=task, run=run, root=str(root),
+                project_root=str(args.project_root),
                 output=str(output), rendered=str(folder / f"L1_sub-{sub}_task-{task}_ses-{ses}_model-{model}_type-act_run-{run}.fsf"),
                 bold=str(paths["bold"]), confounds=str(paths["confounds"]),
                 source_confounds=str(source), columns=list(base), nvol=nvol, tr=tr,

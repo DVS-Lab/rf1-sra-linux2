@@ -84,6 +84,14 @@ def repo_path(family):
     return source
 
 
+def test_same_timing_contract_in_every_task_checkout():
+    assert len({(repo_path(f) / "code/l1_timing.py").read_bytes() for f in stats.TASKS}) == 1
+    for family in stats.TASKS:
+        for template in (repo_path(family) / "templates").glob("L1_*.fsf"):
+            assert [line for line in template.read_text().splitlines()
+                    if line.startswith("set fmri(tr)")] == ["set fmri(tr) TR_INFO"]
+
+
 def test_reward_production_manifest():
     keys = stats.reward_list(repo_path("sharedreward"))
     assert {k[-1] for k in keys if k[0] == "10668"} == {"1", "2"}
@@ -135,12 +143,12 @@ def test_ugr_tr_needs_agreement(tmp_path):
     key = ("10001", "01", "ugr", "1")
     paths = stats.audit.input_paths(tmp_path, *key)
     row = fake_afni(tmp_path, key, tr=1.71)
-    sidecar = stats.wave.confirm_ugr_tr(paths, row["bold"], 100, 1.71)
+    sidecar = stats.wave.confirm_acquisition_tr(paths, row["bold"], 100, 1.71)
     with pytest.raises(ValueError, match="time axis"):
-        stats.wave.confirm_ugr_tr(paths, row["bold"], 240, 1.71)
+        stats.wave.confirm_acquisition_tr(paths, row["bold"], 240, 1.71)
     put(sidecar, '{"RepetitionTime":1.615}')
     with pytest.raises(ValueError, match="BIDS sidecar TR"):
-        stats.wave.confirm_ugr_tr(paths, row["bold"], 100, 1.71)
+        stats.wave.confirm_acquisition_tr(paths, row["bold"], 100, 1.71)
 
 
 def test_ugr_targeted_recovery(tmp_path, monkeypatch):
@@ -228,11 +236,12 @@ def test_actual_task_scripts_and_fsl_designs(tmp_path, task, monkeypatch):
         key = ("10001", "02", task, "1")
     state = root / stats.STATE / family
     (state / "logs").mkdir(parents=True)
-    row = fake_afni(root, key)
+    row = fake_afni(root, key, tr=1.710)
     job = stats.historical_l1(root, state, family, row, (), False)
     assert job["after_mm"] == 5.28 and "tedana_noise" not in job["columns"]
     assert job == stats.historical_l1(root, state, family, row, (), False)
     assert "set fmri(smooth) 0\n" in Path(job["rendered"]).read_text()
+    assert "set fmri(tr) 1.710000\n" in Path(job["rendered"]).read_text()
     assert not (repo / "derivatives/fsl").exists()
     assert not list(tmp_path.rglob("*.feat"))
     Path(row["bold"]).write_bytes(b"changed")

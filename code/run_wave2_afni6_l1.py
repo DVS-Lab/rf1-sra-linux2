@@ -92,20 +92,21 @@ def smooth_input(state, row, contract, *, check_band=True):
     return smooth.result_path(after, row) / smooth.image_name(row), initial, achieved
 
 
-def confirm_ugr_tr(paths, smoothed, nvol, tr):
-    """Require independent timing agreement before departing from the UGR template."""
+def confirm_acquisition_tr(paths, smoothed, nvol, tr):
+    """Require timing agreement through the final AFNI input for every task."""
     import nibabel as nib
 
     raw = paths["bids_bold"]
     metadata = raw.with_suffix("").with_suffix(".json")
-    sidecar_tr = float(json.loads(metadata.read_text())["RepetitionTime"])
-    require(math.isfinite(tr) and tr > 0 and math.isclose(sidecar_tr, tr, abs_tol=1e-5),
+    sidecar_tr = json.loads(metadata.read_text())["RepetitionTime"]
+    require(type(sidecar_tr) in (int, float) and math.isfinite(tr) and tr > 0 and
+            math.isclose(sidecar_tr, tr, abs_tol=1e-5, rel_tol=0),
             f"BIDS sidecar TR {sidecar_tr} differs from fMRIPrep TR {tr}")
     for image in (raw, paths["bold"], Path(smoothed)):
         data = nib.load(image)
         require(len(data.shape) == 4 and data.shape[3] == nvol and
                 math.isclose(float(data.header.get_zooms()[3]), tr, abs_tol=1e-5),
-                f"UGR time axis mismatch: {image.name}")
+                f"Analysis time axis mismatch: {image.name}")
     return metadata
 
 
@@ -159,14 +160,15 @@ def prepare(root, state, key, contract, *, variant=VARIANT, staged_input=None, d
     output = task_root / f"derivatives/{variant}/sub-{sub}/ses-{ses}/L1_task-{task}_ses-{ses}_model-{model}_type-act_run-{run}_sm-0.feat"
     require(output.resolve() == output, f"Unexpected output symlink: {output}")
     scripts = [task_root / "code/L1stats.sh", task_root / "code/project_config.sh",
+               task_root / "code/l1_timing.py",
                task_root / f"templates/L1_task-{task}_model-{model}_type-act.fsf"]
     inputs = [*paths.values(), source, mask, bold, bold.parent / "receipt.json",
               *ev_inputs, *scripts]
-    if task == "ugr" and not math.isclose(tr, 1.615, abs_tol=1e-5):
-        inputs.append(confirm_ugr_tr(paths, bold, nvol, tr))
-        print(f"{name}: BIDS JSON, raw, preprocessed and AFNI images agree: TR={tr:.6f} s, n={nvol}")
+    inputs.append(confirm_acquisition_tr(paths, bold, nvol, tr))
+    print(f"{name}: BIDS JSON, raw, preprocessed and AFNI images agree: TR={tr:.6f} s, n={nvol}")
     job = dict(zip(audit.KEY, key)) | dict(
-        key=name, root=str(task_root), output=str(output), bold=str(bold), original=str(original),
+        key=name, root=str(task_root), project_root=str(root), output=str(output),
+        bold=str(bold), original=str(original),
         confounds=str(conf), columns=list(frame), tr=tr, nvol=nvol, model=model,
         inputs=[base.signature(p) for p in inputs], before_mm=initial, after_mm=achieved,
         rendered=str(state / "designs" / name / "target6.fsf"))
@@ -183,7 +185,7 @@ def check_design(fsf, job):
     base.validate_fsf(fsf, job)
     text = fsf.read_text()
     for field, expected in (("smooth", 0), ("ndelete", 0), ("confoundevs", 1),
-                            ("motionevs", 0), ("npts", job["nvol"]), ("tr", job["tr"])):
+                            ("motionevs", 0)):
         values = re.findall(r'^set fmri\(' + field + r'\)\s+"?([0-9.]+)"?\s*$', text, re.M)
         require(len(values) == 1 and math.isclose(float(values[0]), expected, abs_tol=1e-5),
                 f"{job['key']}: unexpected {field}: {values}, expected {expected}")
@@ -207,7 +209,8 @@ def compile_design(job, log, lock_fds):
     if task in ("trust", "sharedreward"):
         # These two wrappers derive the EV path from the derivative root.
         scratch = Path(job["ev_root"]).parent
-    env = dict(os.environ, RF1_SRA_UPSTREAM_ROOT=str(repo.parent / "rf1-sra-linux2"),
+    upstream = Path(job["project_root"])
+    env = dict(os.environ, RF1_SRA_UPSTREAM_ROOT=str(upstream), BIDS_ROOT=str(upstream / "bids"),
                RF1_SRA_ALLOW_EXTERNAL_FSL_DERIVATIVES_ROOT="1", TARGET_FWHM_MM="6",
                FSL_DERIVATIVES_ROOT=str(scratch),
                EV_FILES_ROOT=job.get("ev_root", str(repo / "derivatives/fsl/EVfiles")))
@@ -222,9 +225,6 @@ def compile_design(job, log, lock_fds):
     folder = scratch / f"sub-{sub}/ses-{ses}"
     original, = folder.glob(f"L1_*_run-{run}.fsf")
     text = original.read_text()
-    if task == "ugr":
-        text, count = re.subn(r"^set fmri\(tr\) 1\.6150*$", f"set fmri(tr) {job['tr']:.6f}", text, flags=re.M)
-        require(count == 1, "Unexpected UGR template timing field")
     dest = Path(job["output"]).with_suffix("")
     old = folder / dest.name.replace("_sm-0", "_smTo-6" if direct else "_sm-5")
     for old_line, replacement in [
@@ -235,6 +235,7 @@ def compile_design(job, log, lock_fds):
         require(text.splitlines().count(old_line) == 1, f"Unexpected task template: {old_line}")
         text = text.replace(old_line, replacement)
     fsf.write_text(text)
+    base.validate_fsf(fsf, job)
     subprocess.run(["feat_model", str(fsf.with_suffix("")), job["confounds"]],
                    cwd=fsf.parent, stdout=log, stderr=subprocess.STDOUT, check=True, pass_fds=lock_fds)
     return fsf

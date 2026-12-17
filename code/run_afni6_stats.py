@@ -252,7 +252,7 @@ def isolate(repo):
 
 def freeze_task(repo, family, state):
     """Keep one task code version across a long batch, including later resumes."""
-    scripts = ["L1stats.sh", "project_config.sh"]
+    scripts = ["L1stats.sh", "project_config.sh", "l1_timing.py"]
     scripts += ["gen_model3_evs.py"] if family == "ugr" else ["BIDSto3col.sh", "gen3colfiles.sh"]
     if family == "sharedreward":
         scripts.append("phase_resolved_activation.py")

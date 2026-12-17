@@ -5,6 +5,31 @@ checkouts. No change to legacy fits, the TEDANA experiment, frozen paper
 handoffs, or scientific eligibility. No PPI, subtraction, or L3. Do not
 update the task checkouts during processing.
 
+## Run-specific timing
+
+**Deployment:** leave the December rebuild and queued UGR recovery on their
+original revisions. Wait for both launchers and their log publication to finish
+before updating Linux2 and all four sibling task checkouts together. Frozen
+task-code manifests are version-specific: never edit them to resume an old
+batch on new code. The recovery instructions below describe the original
+pinned jobs, not a post-update relaunch.
+
+New L1 designs obtain TR and volume count from the actual run. Task renderers
+compare the analysis NIfTI with the raw BIDS echo-2 magnitude NIfTI and
+`RepetitionTime` in its JSON; the AFNI path also checks fMRIPrep and the final
+target-6 image. The rendered design must match before `feat_model` and the
+finished design must match before reuse. A consistent nonstandard TR is valid;
+never infer it from a protocol name. This does not modify older fits or change
+which runs are eligible.
+
+The [December 16 header and design audit](../logs/records/20261216-233037_10817-acquisition-timing-20261216-233037.md)
+found one exception among 2,818 raw runs: 10817 ses-01 UGR run 1 has 54 slices,
+18 timing groups and a 1.710 s TR despite the TR1615 label. The older 5 mm
+activation fit used 1.615 s for 240 volumes. Do not reuse that fit; the
+separate recovery targets the AFNI variant only. Check historical PPI/nPPI
+designs before reuse, especially Doors/Social Doors nPPI templates that specified
+1.750 s. A template value alone does not establish that a fit was run.
+
 ## Launch or resume
 
 From a Linux2 login shell with Git credentials and FSL available:

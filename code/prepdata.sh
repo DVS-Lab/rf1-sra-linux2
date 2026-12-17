@@ -273,6 +273,10 @@ if [[ "$sub" == "10668" && "$ses" == "01" ]]; then
     --inventory "$repair_inventory" --behavior-root "$BEHAVIOR_ROOT"
 fi
 
+# Check the actual staged images, including any reviewed task reassignment.
+acquisition_python="${RF1_ACQUISITION_PYTHON:-${REPAIR_PYTHON:-${TOOLS_ROOT}/anaconda/tug87422/envs/tedana-26.0.3/bin/python}}"
+"$acquisition_python" "${scriptdir}/check_acquisition.py" "$staged_session"
+
 # Validate baseline metadata before replacing any canonical session output.
 # Later visits must never replace age at the baseline visit.
 if [[ ! -d "$excluded_source" ]]; then

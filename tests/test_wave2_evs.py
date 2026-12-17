@@ -64,6 +64,7 @@ def make_batch(tmp_path, ugr_events):
                 for path in (paths["bids_bold"], paths["bold"]):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     nib.save(nib.Nifti1Image(np.zeros((2, 2, 2, 100)), np.eye(4)), path)
+                put(paths["bids_bold"].with_suffix("").with_suffix(".json"), '{"RepetitionTime":1}')
                 put(paths["confounds"], "1 0\n" * 100)
                 put(paths["events"], ugr_events if task == "ugr" else
                     "onset\tduration\ttrial_type\n1\t1\tdecision\n2\t1\twin\n"
@@ -91,7 +92,7 @@ def task_batch(tmp_path):
         if not source.is_dir():
             pytest.skip(f"Sibling rf1-sra-{task} checkout unavailable")
         dest = tmp_path / f"rf1-sra-{task}"
-        names = ["build_L1_manifest.py", "L1stats.sh", "run_L1stats.sh", "run_gen3colfiles.sh",
+        names = ["build_L1_manifest.py", "L1stats.sh", "l1_timing.py", "run_L1stats.sh", "run_gen3colfiles.sh",
                  "project_config.sh"]
         names += ["gen_model3_evs.py"] if task == "ugr" else ["gen3colfiles.sh", "BIDSto3col.sh"]
         (dest / "code").mkdir(parents=True)
@@ -105,7 +106,10 @@ def task_batch(tmp_path):
     return make_batch(tmp_path, events)
 
 
-def test_real_task_scripts_19_dry_runs(tmp_path, capfd):
+def test_real_task_scripts_19_dry_runs(tmp_path, capfd, monkeypatch):
+    for name, value in (("fslnvols", 100), ("fslval", 1)):
+        put(tmp_path / "bin" / name, f"#!/bin/sh\necho {value}\n").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.environ["PATH"])
     args = task_batch(tmp_path)
     ev.prepare(*args)
     assert capfd.readouterr().out.count("L1 plan\n") == 19

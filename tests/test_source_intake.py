@@ -104,6 +104,7 @@ class IntakeTests(unittest.TestCase):
             put(code / "prepdata.sh", """echo "$@" >> calls
 if [[ $1 == --dry-run ]]; then echo 'Dry run: not converting'; exit 0; fi
 [[ $3 != 10001 ]] || exit 1
+echo "ACQUISITION REVIEW sub-$3: nonstandard timing"
 mkdir -p "bids/sub-$3/ses-$4"
 """)
             put(code / "check_bids.sh", 'test "$(cat "$2")" = 10002\n')
@@ -111,6 +112,7 @@ mkdir -p "bids/sub-$3/ses-$4"
                                      "10001:2", "10002:1", "10003:2", "10004:2", "10006:2"],
                                     cwd=project, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 1, result)
+            self.assertIn("ACQUISITION REVIEW sub-10002: nonstandard timing", result.stdout)
             self.assertIn("New BIDS visits verified: 1; held: 3", result.stdout, result)
             self.assertEqual((project / "work/test/bids-passed.txt").read_text(), "10002\n")
             self.assertEqual((project / "calls").read_text().splitlines(),
@@ -133,7 +135,7 @@ mkdir -p "bids/sub-$3/ses-$4"
             project, source, excluded, manifest = self.setup_tree(root)
             code = project / "code"
             code.mkdir()
-            for name in ("prepdata.sh", "run_wave2_intake.sh", "pipeline_common.sh",
+            for name in ("prepdata.sh", "run_wave2_intake.sh", "pipeline_common.sh", "check_acquisition.py",
                          "source_layout.py", "plan_source_intake.py", "pipeline_utils.py",
                          "make_repair_runlists.py", "participants.py"):
                 shutil.copy(plan.ROOT / "code" / name, code)

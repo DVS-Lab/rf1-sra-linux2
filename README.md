@@ -555,6 +555,24 @@ reconverting BIDS data is not required to rerun MRIQC. Replacing an existing
 BIDS session requires `--overwrite`; the old session is removed immediately
 before the validated staged session is moved into place.
 
+After conversion, `prepdata.sh` runs `code/check_acquisition.py` on the staged
+session before installation. It needs NiBabel (override the configured Python
+with `RF1_ACQUISITION_PYTHON`). A source inventory or dry run has no staged
+BIDS headers to check. The Wave 2 launcher also prints the findings in its log.
+
+- `ACQUISITION REVIEW` identifies a run differing from the RF1 reference:
+  TR 1.615 s, 51 slices in 17 timing groups, MB 3 when reported, 80 x 80
+  matrix, 2.7 x 2.7 x 2.97 mm spacing, task-specific volume count, flip
+  angle 50 degrees when reported and TEs 13.80/31.54/49.28/67.02 ms.
+  Missing slice timing also gets a review. Known sequence variants such as
+  [later XA60 TEs](docs/dicom-reconstruction-findings-20261024.md) can appear.
+  Check the actual acquisition; this is **not** an exclusion or a QC decision.
+- `ACQUISITION ERROR` stops installation for missing required magnitude
+  images/sidecars, inconsistent TR or shape across the four echoes, NIfTI/JSON
+  TR disagreement, or supplied slice timings inconsistent with the image.
+  Inspect the staged conversion and source rather than editing the TR to fit
+  a protocol label. See [L1 timing checks](docs/afni6-stats.md#run-specific-timing).
+
 To backfill events for imaging sessions that are already converted, run the
 standalone modular stage and then the checker:
 

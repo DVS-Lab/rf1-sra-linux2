@@ -87,7 +87,7 @@ def copy_task_repo(path, task):
     repo = workspace / ("rf1-sra-ugr-handoff" if task == "ugr" else "rf1-sra-socdoors-handoff")
     if not repo.exists():
         pytest.skip("cross-repository renderer fixture not present")
-    for name in ("code/L1stats.sh", "code/project_config.sh",
+    for name in ("code/L1stats.sh", "code/l1_timing.py", "code/project_config.sh",
                  f"templates/L1_task-{task}_model-{'3' if task == 'ugr' else '1'}_type-act.fsf"):
         target = path / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -95,6 +95,9 @@ def copy_task_repo(path, task):
 
 
 def fixture(tmp_path, monkeypatch):
+    put(tmp_path / "bin/fslval", "#!/bin/sh\necho 2.0\n")
+    (tmp_path / "bin/fslval").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.environ["PATH"])
     project, ugr, doors = [tmp_path / p for p in ("upstream", "ugr", "doors")]
     excluded = tmp_path / "excluded"
     excluded.mkdir()
@@ -111,6 +114,7 @@ def fixture(tmp_path, monkeypatch):
             img = nib.Nifti1Image(np.zeros((2, 2, 2, 40), dtype=np.float32), np.eye(4))
             img.header.set_zooms((1, 1, 1, 2))
             nib.save(img, path)
+        put(paths["bids_bold"].with_suffix("").with_suffix(".json"), '{"RepetitionTime":2}')
         put(paths["events"], "onset\tduration\ttrial_type\n0\t1\tdecision\n3\t1\twin\n6\t1\tloss\n")
         stem = f"sub-12018_ses-01_task-{task}_run-{run}"
         source = paths["bold"].parent / f"{stem}_part-mag_desc-confounds_timeseries.tsv"

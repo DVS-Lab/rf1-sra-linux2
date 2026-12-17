@@ -99,6 +99,7 @@ def test_real_models_and_feat_model(tmp_path, monkeypatch):
         paths = ev.audit.input_paths(root, *key)
         img = nib.Nifti1Image(np.zeros((2, 2, 2, 100)), np.eye(4))
         img.header.set_zooms((1, 1, 1, 1.615))
+        put(paths["bids_bold"].with_suffix("").with_suffix(".json"), '{"RepetitionTime":1.615}')
         for path in (paths["bids_bold"], paths["bold"]):
             nib.save(img, path)
         stem = paths["events"].name.removesuffix("_events.tsv")

@@ -53,7 +53,7 @@ def setup(tmp_path, monkeypatch):
             for part, offset in (("mag", 0), ("phase", 1)):
                 path = raw / f"{stem}_echo-{echo}_part-{part}_bold.nii.gz"
                 image(path)
-                put(path.with_name(path.name[:-7] + ".json"), json.dumps({"SeriesNumber": series + offset}))
+                put(path.with_name(path.name[:-7] + ".json"), json.dumps({"SeriesNumber": series + offset, "RepetitionTime": 1.615}))
             image(func / f"{stem}_echo-{echo}_part-mag_desc-preproc_bold.nii.gz")
         image(raw / f"{stem}_echo-1_sbref.nii.gz", 1)
         put(raw / f"{stem}_echo-1_sbref.json", json.dumps({"SeriesNumber": series - 2}))
@@ -83,6 +83,8 @@ def setup(tmp_path, monkeypatch):
         exclusions_root=exclusions, timeout=1)
     refresh_receipt(args)
     bins = tmp_path / "bin"
+    put(bins / "fslval", "#!/bin/sh\necho 1.615\n")
+    (bins / "fslval").chmod(0o755)
     for name in ("feat", "feat_model", "fslnvols"):
         put(bins / name, "#!/bin/sh\necho 218\n")
         (bins / name).chmod(0o755)

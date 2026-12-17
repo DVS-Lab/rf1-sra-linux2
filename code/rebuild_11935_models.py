@@ -169,7 +169,7 @@ def gates(project, exclusions_root):
 
 def task_code(root):
     return [root / "code" / name for name in
-            ("project_config.sh", "L1stats.sh", "L2stats.sh", "gen3colfiles.sh", "BIDSto3col.sh")] + [
+            ("project_config.sh", "L1stats.sh", "l1_timing.py", "L2stats.sh", "gen3colfiles.sh", "BIDSto3col.sh")] + [
         root / f"templates/L1_task-{task}_model-1_type-act.fsf" for task in TASKS] + [
         root / "templates/L2_task-socialdoors_model-1_type-act.fsf"]
 

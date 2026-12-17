@@ -153,12 +153,13 @@ def prepare(args):
                 model = "3" if task == "ugr" else "1"
                 output = root / f"derivatives/{VARIANT}/sub-{sub}/ses-{ses}/L1_task-{task}_ses-{ses}_model-{model}_type-act_run-{run}_sm-5.feat"
                 rendered = output.parent / f"L1_sub-{sub}_task-{task}_ses-{ses}_model-{model}_type-act_run-{run}.fsf"
-                code = [root / "code/L1stats.sh", root / "code/project_config.sh",
+                code = [root / "code/L1stats.sh", root / "code/project_config.sh", root / "code/l1_timing.py",
                         root / f"templates/L1_task-{task}_model-{model}_type-act.fsf"]
                 if "EV_FILES_ROOT" not in code[1].read_text():
                     raise ValueError("Task repository needs EV_FILES_ROOT support; pull updated code")
                 jobs.append({"key": stem, "subject": sub, "session": ses, "task": task, "run": run,
-                             "root": str(root), "output": str(output), "rendered": str(rendered),
+                             "root": str(root), "project_root": str(args.project_root),
+                             "output": str(output), "rendered": str(rendered),
                              "bold": str(paths["bold"]), "confounds": str(confounds),
                              "source_confounds": str(source), "columns": list(base), "nvol": nvol,
                              "tr": tr, "inputs": [signature(p) for p in [*paths.values(), source, *evs, *code]]})
@@ -217,7 +218,9 @@ def command(job, render=False):
     cmd += ["--session", job["session"], "--bold", job["bold"], "--confounds", job["confounds"]]
     if render:
         cmd.append("--render-only")
-    env = dict(os.environ, **THREAD_ENV, FSLSUB_PARALLEL="1", RF1_SRA_UPSTREAM_ROOT=str(audit.ROOT),
+    upstream = Path(job.get("project_root", audit.ROOT))
+    env = dict(os.environ, **THREAD_ENV, FSLSUB_PARALLEL="1", RF1_SRA_UPSTREAM_ROOT=str(upstream),
+               BIDS_ROOT=str(upstream / "bids"),
                FSL_DERIVATIVES_ROOT=str(root / "derivatives" / VARIANT),
                EV_FILES_ROOT=str(root / "derivatives/fsl/EVfiles"))
     return cmd, env
@@ -225,6 +228,10 @@ def command(job, render=False):
 
 def validate_fsf(path, job):
     text = path.read_text()
+    for field, expected in (("tr", job["tr"]), ("npts", job["nvol"])):
+        values = re.findall(rf'^\s*set\s+fmri\({field}\)\s+"?([^"\s]+)"?\s*$', text, re.M)
+        if len(values) != 1 or not np.isclose(float(values[0]), expected, atol=1e-5, rtol=0):
+            raise ValueError(f"{job['key']}: unexpected {field}: {values}, expected {expected}")
     for field, expected in (("feat_files(1)", job["bold"]),
                             ("confoundev_files(1)", job["confounds"])):
         match = re.search(r'^set\s+' + re.escape(field) + r'\s+"([^"]+)"', text, re.M)
