@@ -83,12 +83,12 @@ def behavioral_report(root):
     return records, failures
 
 
-def read_header(path):
+def read_header(path, tags=TAGS):
     import pydicom
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        ds = pydicom.dcmread(path, stop_before_pixels=True, specific_tags=TAGS)
-        values = {key: str(getattr(ds, key, "")) for key in TAGS}
+        ds = pydicom.dcmread(path, stop_before_pixels=True, specific_tags=tags)
+        values = {key: str(getattr(ds, key, "")) for key in tags}
         values["ImageType"] = [str(v) for v in getattr(ds, "ImageType", [])]
     if not all(values[k] for k in ("StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID")):
         raise ValueError("DICOM identity missing")
@@ -106,7 +106,7 @@ def collect_headers(paths, reader=read_header):
                                    duplicates=0, warnings=0, positions=defaultdict(set))
             group = groups[key]
             group["warnings"] += warning_count
-            for field in TAGS:
+            for field in row:
                 if field != "SOPInstanceUID":
                     values = row[field] if field == "ImageType" else [row[field]]
                     group["fields"][field].update(v for v in values if v)

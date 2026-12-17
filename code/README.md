@@ -224,6 +224,50 @@ reviewed Git snapshot's `code/` to a fresh scratch project and link its `bids`
 and `work` to production; do not change the live checkout or use a separate
 lock directory. Record only the outer run log, not source headers or timestamps.
 
+#### 11203 ses-02: UGR length hold
+
+The [December 17 intake](../logs/records/20261217-124358_wave2-11203-20261217-124358-intake.md)
+found the expected echo/part files and sidecars in scratch, then stopped on
+a non-SBRef UGR-labeled inventory row with dim4 other than 960. The affected
+series was not identified in that version of the log. Nothing was installed.
+Do not override the hold, change the UGR count to one, or launch downstream
+processing from that intake.
+
+Run the read-only source diagnostic from Linux2. It uses the current DICOM
+download and the four completed A3/UGR trigger records, not the deleted
+scratch conversion. It reports unique instance counts by echo, phase and
+reference labels and relative timing consistency, not raw header values
+such as dates, names or UIDs.
+
+```bash
+(
+set -euo pipefail
+umask 0000
+cd /ZPOOL/data/projects/rf1-sra-linux2
+git fetch origin main
+REV=$(git rev-parse origin/main)
+mkdir -p work logs/runs
+RELEASE=$(mktemp -d "$PWD/work/11203-review.XXXXXXXX")
+git archive "$REV" code | tar -xf - -C "$RELEASE"
+PY=/ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python
+STAMP=wave2-11203-series-$(date +%Y%m%d-%H%M%S)
+LOG="$PWD/logs/runs/$STAMP.nohup.out"
+export GIT_TERMINAL_PROMPT=0
+nohup setsid -f -w bash code/run_logged.sh \
+  --label "$STAMP" --include-full-log --publish -- \
+  env REVIEW_REV="$REV" "$PY" -Bu "$RELEASE/code/review_11203_wave2.py" \
+  </dev/null >"$LOG" 2>&1 &
+echo "Log: $LOG"
+sleep 5
+tail -20 "$LOG"
+)
+```
+
+A timing-only result is not a conversion pass. Compare all candidate starts
+(including short acquisitions) with the nominal-length subset. Review the
+phase and SBRef companions and verify staged series numbers, volumes and
+events before releasing this visit. Existing ses-01 decisions are independent.
+
 ### `run_wave2_processing.py`
 
 Run from the project root with the Linux2 Python that includes NiBabel. Use

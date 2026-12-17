@@ -34,10 +34,14 @@ def check_stage(stage, subject, ugr_runs):
     # An interrupted first UGR can leave a single full series that gets numbered 1.
     # Do not pair it with the first behavioral file without reviewing that restart.
     table = stage / f"bids/.heudiconv/{subject}/ses-02/info/dicominfo_ses-02.tsv"
+    unusual = []
     for row in series.read_inventory(table):
         label = row.series_description.lower()
         if "sbref" not in label and "ugr" in label and row.dim4 != 960:
-            raise ValueError("Review staged task-series: nonstandard UGR series length")
+            unusual.append(f"{series.ref(row.series_id)} {series.image_role(row)} dim4={row.dim4}")
+    if unusual:
+        raise ValueError("Review staged task-series: nonstandard UGR series length (expected 960): "
+                         + "; ".join(unusual))
     report = stage / "wave2-series-check"
     if series.build(stage, report):
         raise ValueError("Staged acquisition inventory audit failed")

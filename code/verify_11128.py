@@ -11,21 +11,21 @@ from run_reviewed_source_repairs import timing_matches, require, RepairError
 from source_layout import primary_source_dir
 
 
-def triggers(behavior):
-    doors = behavior / "Scan-Social_Doors/data/11128"
-    ugr = behavior / "Scan-Lets_Make_A_Deal/logs/11128"
+def triggers(behavior, *, subject="11128", stimulus="B3"):
+    doors = behavior / "Scan-Social_Doors/data" / subject
+    ugr = behavior / "Scan-Lets_Make_A_Deal/logs" / subject
     result = []
     for base, task, suffix, run in [
-        (doors, "socialReward", "doorsB3", 1), (doors, "socialReward", "facesB3", 1),
+        (doors, "socialReward", f"doors{stimulus}", 1), (doors, "socialReward", f"faces{stimulus}", 1),
         (ugr, "ultimatum", "run-01", 1), (ugr, "ultimatum", "run-02", 2),
     ]:
-        path = base / f"sub-11128_ses-02_task-{task}_{suffix}_desc-runtiming.jsonl"
+        path = base / f"sub-{subject}_ses-02_task-{task}_{suffix}_desc-runtiming.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         completed = [r for r in rows if r.get("RunStatus") == "completed"]
         require(len(completed) == 1, f"{suffix}: expected one completed behavioral attempt")
         row = completed[0]
         require((row["Subject"], row["Session"], row["TaskName"], row["Run"])
-                == ("11128", "02", task, run), f"{suffix}: behavioral identity mismatch")
+                == (subject, "02", task, run), f"{suffix}: behavioral identity mismatch")
         trigger = datetime.fromisoformat(row["ScannerTriggerReceivedDateTime"])
         require(trigger.utcoffset() is not None, f"{suffix}: missing trigger timezone")
         result.append(trigger.replace(tzinfo=None).isoformat())

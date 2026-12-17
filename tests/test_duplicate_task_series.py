@@ -96,7 +96,7 @@ class Wave2StageTests(unittest.TestCase):
             writer = csv.writer(f, delimiter="\t")
             for row in episode(40, "UGR", 240):
                 writer.writerow(vars(row).values())
-        with self.assertRaisesRegex(ValueError, "nonstandard UGR"):
+        with self.assertRaisesRegex(ValueError, "nonstandard UGR.*42@.*dim4=240.*43@.*dim4=240"):
             wave2.check_stage(root, "10001", 1)
 
 
