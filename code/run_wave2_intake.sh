@@ -75,11 +75,14 @@ for spec in "$@"; do
     continue
   elif ! RF1_QUEUE_INSTALL="$queue" bash code/prepdata.sh "${args[@]}" >>"$log" 2>&1; then
     echo "HOLD $sub ses-02: prepdata failed; inspect $log before retrying"
+    if [[ "$sub" == 11203 ]]; then
+      grep -E '^(STOP: 11203 |11203 (SOURCE|BEHAVIOR|MAPPING) PASSED:|Relative (starts|triggers) |Timing matches within |Candidate series: |Incomplete evidence; |[0-9]+ \| (ugr|socialdoors|doors) \| )' "$log" || true
+    fi
     grep -E '^ACQUISITION |^STOP: (11128|BOLD mismatch:|Review staged task-series|Staged acquisition inventory|Missing or empty:)|^REVIEW REQUIRED sub-[0-9]+_ses-02_.*: source_missing$' "$log" || true
   elif [[ ! -d "bids/sub-$sub/ses-02" ]]; then
     echo "HOLD $sub ses-02: no installed session"
   else
-    grep -E '^ACQUISITION |^11128 (TIMING|MAPPING) PASSED:|^Wave 2 (waiting|install lock)' "$log" | sort -u || true
+    grep -E '^ACQUISITION |^11128 (TIMING|MAPPING) PASSED:|^11203 (SOURCE|BEHAVIOR|MAPPING) PASSED:|^Relative (starts|triggers) |^Timing matches within |^Candidate series: |^Wave 2 (waiting|install lock)' "$log" | sort -u || true
     printf '%s\n' "$sub" > "$out/$sub.txt"
     if bash code/check_bids.sh --sublist "$out/$sub.txt" >>"$log" 2>&1; then
       printf '%s\n' "$sub" >> "$out/bids-passed.txt"

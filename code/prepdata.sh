@@ -63,6 +63,10 @@ fi
 
 sub="$1"
 ses="$2"
+if [[ "$sub" == 11203 && "$ses" == 02 ]]; then
+  # Even a direct conversion must check the interrupted UGR visit in scratch.
+  wave2_ugr_runs="${wave2_ugr_runs:-2}"
+fi
 if [[ -n "$wave2_ugr_runs" ]] && [[ "$ses" != 02 || "$overwrite" != 0 || "$include_source_excluded" != 0 ]]; then
   echo "Wave 2 intake requires a new, non-excluded session 02." >&2
   exit 2
@@ -256,9 +260,15 @@ staged_dataset_description="${stage_root}/bids/dataset_description.json"
 target_dataset_description="${bidsroot}/dataset_description.json"
 rf1_require_dir "$staged_session"
 
+acquisition_python="${RF1_ACQUISITION_PYTHON:-${REPAIR_PYTHON:-${TOOLS_ROOT}/anaconda/tug87422/envs/tedana-26.0.3/bin/python}}"
 if [[ -n "$wave2_ugr_runs" ]]; then
   # A truncated download can still produce a valid-looking subset of the visit.
-  python3 "${scriptdir}/check_wave2_stage.py" "$stage_root" "$sub" "$wave2_ugr_runs"
+  if [[ "$sub" == 11203 ]]; then
+    "$acquisition_python" "${scriptdir}/check_wave2_stage.py" "$stage_root" "$sub" "$wave2_ugr_runs" \
+      --source "$SOURCEDATA_ROOT" --behavior "$BEHAVIOR_ROOT"
+  else
+    python3 "${scriptdir}/check_wave2_stage.py" "$stage_root" "$sub" "$wave2_ugr_runs"
+  fi
 fi
 if [[ "$folder_sub" == "11128-2" ]]; then
   "${verify_11128[@]}" --stage "$stage_root"
@@ -274,7 +284,6 @@ if [[ "$sub" == "10668" && "$ses" == "01" ]]; then
 fi
 
 # Check the actual staged images, including any reviewed task reassignment.
-acquisition_python="${RF1_ACQUISITION_PYTHON:-${REPAIR_PYTHON:-${TOOLS_ROOT}/anaconda/tug87422/envs/tedana-26.0.3/bin/python}}"
 "$acquisition_python" "${scriptdir}/check_acquisition.py" "$staged_session"
 
 # Validate baseline metadata before replacing any canonical session output.

@@ -29,7 +29,7 @@ def check_images(stage, subject, ugr_runs):
                 raise ValueError(f"Missing or empty: {path.name}")
 
 
-def check_stage(stage, subject, ugr_runs):
+def check_stage(stage, subject, ugr_runs, source=None, behavior=None):
     check_images(stage, subject, ugr_runs)
     # An interrupted first UGR can leave a single full series that gets numbered 1.
     # Do not pair it with the first behavioral file without reviewing that restart.
@@ -38,10 +38,16 @@ def check_stage(stage, subject, ugr_runs):
     for row in series.read_inventory(table):
         label = row.series_description.lower()
         if "sbref" not in label and "ugr" in label and row.dim4 != 960:
-            unusual.append(f"{series.ref(row.series_id)} {series.image_role(row)} dim4={row.dim4}")
-    if unusual:
+            unusual.append(row)
+    if subject == "11203":
+        if ugr_runs != 2 or not source or not behavior:
+            raise ValueError("11203 requires two UGR runs and live source and behavior checks")
+        from review_11203_wave2 import verify_stage
+        verify_stage(stage, source, behavior, unusual)
+    elif unusual:
         raise ValueError("Review staged task-series: nonstandard UGR series length (expected 960): "
-                         + "; ".join(unusual))
+                         + "; ".join(f"{series.ref(r.series_id)} {series.image_role(r)} dim4={r.dim4}"
+                                     for r in unusual))
     report = stage / "wave2-series-check"
     if series.build(stage, report):
         raise ValueError("Staged acquisition inventory audit failed")
@@ -57,8 +63,10 @@ if __name__ == "__main__":
     parser.add_argument("stage", type=Path)
     parser.add_argument("subject")
     parser.add_argument("ugr_runs", type=int, choices=(1, 2))
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--behavior", type=Path)
     args = parser.parse_args()
     try:
-        check_stage(args.stage, args.subject, args.ugr_runs)
+        check_stage(args.stage, args.subject, args.ugr_runs, args.source, args.behavior)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"STOP: {exc}\n")
