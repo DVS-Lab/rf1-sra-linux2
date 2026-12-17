@@ -166,12 +166,12 @@ def historical_l1(root, state, family, row, lock_fds, launch):
     return job
 
 
-def dependencies(pair, jobs):
+def dependencies(pair, jobs, *, snapshot=None):
     result = []
     for key, path in zip(pair["input_keys"], pair["inputs"], strict=True):
         job = jobs[key]
         folder = Path(path)
-        require(path == job["output"] and wave.verify_ready(job), f"Unverified L1: {key}")
+        require(path == job["output"] and wave.verify_ready(job, snapshot=snapshot), f"Unverified L1: {key}")
         dof = float((folder / "stats/dof").read_text().strip())
         require(0 < dof <= job["nvol"], f"Bad L1 DOF: {key}")
         result.extend([base.signature(folder / "stats/dof"), base.signature(base.completion(job))])
@@ -184,11 +184,21 @@ def dependencies(pair, jobs):
     return result
 
 
-def execute_l2(pair, jobs, state, lock_fds, launch):
+def validate_fitted_l2(pair, jobs, *, snapshot=None):
+    finish.validate_l2(pair)
+    if pair["task"] == "sharedreward":
+        import nibabel as nib
+        from afni6_models import shared
+        first = jobs[pair["input_keys"][0]]
+        sr, contrasts = shared(first["root"] if snapshot is None else str(snapshot.root))
+        sr.check_l2(Path(pair["output"]), list(map(Path, pair["inputs"])), contrasts, nib.load(first["bold"]))
+
+
+def execute_l2(pair, jobs, state, lock_fds, launch, *, snapshot=None):
     base.verify_signatures(pair["code"])
     fsf = Path(pair["rendered"])
     finish.validate_l2_fsf(fsf, pair)
-    deps = dependencies(pair, jobs)
+    deps = dependencies(pair, jobs, snapshot=snapshot)
     out = Path(pair["output"])
     receipt = out / "no_tedana_l2_success.json"
     require(out.resolve() == out and not list(out.parent.glob(out.stem + "+*.gfeat")),
@@ -206,15 +216,9 @@ def execute_l2(pair, jobs, state, lock_fds, launch):
     with (state / "logs" / (pair["key"] + ".feat.log")).open("a") as log:
         subprocess.run(["feat", fsf], cwd=fsf.parent, stdout=log, stderr=subprocess.STDOUT,
                        pass_fds=lock_fds, check=True)
-    finish.validate_l2(pair)
-    if pair["task"] == "sharedreward":
-        import nibabel as nib
-        from afni6_models import shared
-        first = jobs[pair["input_keys"][0]]
-        sr, contrasts = shared(first["root"])
-        sr.check_l2(out, list(map(Path, pair["inputs"])), contrasts, nib.load(first["bold"]))
+    validate_fitted_l2(pair, jobs, snapshot=snapshot)
     base.verify_signatures(pair["code"])
-    require(dependencies(pair, jobs) == deps, "L1 inputs changed during L2")
+    require(dependencies(pair, jobs, snapshot=snapshot) == deps, "L1 inputs changed during L2")
     base.write_json(receipt, dict(job=pair, dependencies=deps,
                                  outputs=[base.signature(p) for p in finish.l2_products(pair)]))
     print(f"COMPLETED {pair['key']}", flush=True)
@@ -444,6 +448,16 @@ def run(root, args, lock_fds):
           "AFNI target 6, FEAT smoothing 0, no TEDANA regressors. No L3 or exclusion changes.")
 
 
+def setup_fsl():
+    fsl = Path(os.environ.get("FSLDIR") or "/usr/local/fsl")
+    os.environ.update(base.THREAD_ENV, FSLSUB_PARALLEL="1", FSLOUTPUTTYPE="NIFTI_GZ",
+                      FSLDIR=str(fsl), RF1_INCLUDE_SOURCE_EXCLUDED="0")
+    os.environ["PATH"] = f"{fsl}/share/fsl/bin:{Path(sys.executable).parent}:{fsl}/bin:" + os.environ["PATH"]
+    require((fsl / "etc/flirtsch/ident.mat").is_file(), "FSL identity matrix unavailable")
+    for name in ("fslnvols", "fslval", "feat_model", "feat", "film_gls"):
+        require(shutil.which(name), f"Missing FSL tool: {name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("family", choices=["wave2", *TASKS, "ugr-recovery"])
@@ -456,14 +470,8 @@ def main():
         parser.error("Require 1..32 L1 workers and 1..8 L2 workers")
     os.umask(0)
     root = args.project.resolve()
-    fsl = Path(os.environ.get("FSLDIR") or "/usr/local/fsl")
-    os.environ.update(base.THREAD_ENV, FSLSUB_PARALLEL="1", FSLOUTPUTTYPE="NIFTI_GZ",
-                      FSLDIR=str(fsl), RF1_INCLUDE_SOURCE_EXCLUDED="0")
-    os.environ["PATH"] = f"{fsl}/share/fsl/bin:{Path(sys.executable).parent}:{fsl}/bin:" + os.environ["PATH"]
     try:
-        require((fsl / "etc/flirtsch/ident.mat").is_file(), "FSL identity matrix unavailable")
-        for name in ("fslnvols", "fslval", "feat_model", "feat", "film_gls"):
-            require(shutil.which(name), f"Missing FSL tool: {name}")
+        setup_fsl()
         if args.family == "ugr-recovery":
             with (root / "work/.afni6-stats.lock").open("a") as batch_lock, \
                     (root / "work/.wave2-intake.lock").open("a") as intake:

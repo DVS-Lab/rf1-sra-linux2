@@ -319,7 +319,7 @@ def test_l2_means_reuse_and_no_overwrite(tmp_path, monkeypatch, task, count):
     jobs = {r["key"]: r for r in runs}
     ident = put(tmp_path / "fsl/etc/flirtsch/ident.mat", "identity")
     monkeypatch.setenv("FSLDIR", str(ident.parents[2]))
-    monkeypatch.setattr(stats.wave, "verify_ready", lambda job: True)
+    monkeypatch.setattr(stats.wave, "verify_ready", lambda job, **kw: True)
     for job in runs:
         put(stats.base.completion(job), "{}")
         folder = Path(job["output"])

@@ -246,9 +246,12 @@ def render(job, log, lock_fds):
     return check_design(compile_design(job, log, lock_fds), job)
 
 
-def verify_ready(job):
+def verify_ready(job, *, snapshot=None):
     require(not job.get("diagnostic_only"), "Diagnostic design is not a fit")
-    base.verify_signatures(job["inputs"])
+    if snapshot is None:
+        base.verify_signatures(job["inputs"])
+    else:
+        snapshot.verify_inputs(job)
     require(measure.digest(Path(job["rendered"])) == job["fsf_sha256"],
             f"{job['key']}: preflighted design changed")
     output = Path(job["output"])
@@ -263,7 +266,10 @@ def verify_ready(job):
             additional_outputs(job)
         else:
             base.verified_complete(job)
-        check_design(output / "design.fsf", job)
+        # Keep the original job for exact receipt equality; only the phase
+        # validator's code lookup can come from a verified historical snapshot.
+        design = job if snapshot is None else dict(job, root=str(snapshot.root))
+        check_design(output / "design.fsf", design)
         return True
     return False
 

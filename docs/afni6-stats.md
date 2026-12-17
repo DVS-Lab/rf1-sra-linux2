@@ -113,6 +113,63 @@ not a guarantee of estimability, completed fits, or final paper Ns:
    blocks its pair and results in a nonzero family exit, even when other
    fits succeed. Do not interpret a technical failure as a single-run visit.
 
+## Shared Reward L2 recovery (December 17)
+
+The [original batch](../logs/records/20261217-014453_afni6-stats-20261216-091249-sharedreward.md)
+verified 655 L1s. Of 309 pairs, 177 completed, three reached the post-fit
+signature check (11435, 11440, 11451), and 129 never started. Do not rerun
+the full launcher. The original error did not identify the changed file.
+The [timing update](https://github.com/DVS-Lab/rf1-sra-sharedreward/commit/61cbbd124db030f679de1f2befd1b5750ab5dd43)
+changed two previously frozen L1 scripts but neither activation template.
+
+The recovery compares the seven original fingerprints with task revision
+`171054f`, reports actual drift, and loads its phase validator and contrast
+crosswalk in isolation. Only `L1stats.sh` and `phase_resolved_activation.py`
+can differ from their original signatures, and only with the original bytes
+or the exact timing update. All data, EVs, designs, parent receipts, pairings
+and other task files still have to verify. Neither live checkout is updated.
+
+```bash
+(
+set -euo pipefail
+umask 0000
+cd /ZPOOL/data/projects/rf1-sra-linux2
+git fetch origin main
+git -C ../rf1-sra-sharedreward fetch origin main
+REV=$(git rev-parse origin/main)
+PY=/ZPOOL/data/tools/anaconda/tug87422/envs/tedana-26.0.3/bin/python
+test -x "$PY"
+mkdir -p work logs/runs
+RELEASE=$(mktemp -d "$PWD/work/sharedreward-l2.XXXXXXXX")
+git archive "$REV" code | tar -xf - -C "$RELEASE"
+test -f "$RELEASE/code/recover_sharedreward_l2.py"
+STAMP=sharedreward-l2-recovery-$(date +%Y%m%d-%H%M%S)
+LOG="$PWD/logs/runs/$STAMP.nohup.out"
+nohup setsid -f -w bash code/run_logged.sh --label "$STAMP" --include-full-log --publish -- \
+  env AFNI6_STATS_REV="$REV" GIT_TERMINAL_PROMPT=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 \
+  "$PY" -Bu "$RELEASE/code/recover_sharedreward_l2.py" --project "$PWD" --jobs 3 --launch \
+  </dev/null >"$LOG" 2>&1 &
+echo "Detached waiter PID=$! log=$LOG"
+sleep 5
+tail -20 "$LOG"
+)
+```
+
+Without `--launch`, only preflight runs. With it, no derivative writes
+occur until the whole plan passes. The three interrupted fits must exist and
+pass design, parent, product and non-neutral map validation before their missing
+success receipts can be recorded without replacing any files. Only absent
+outputs from the 129 never-started keys are eligible for FEAT. On repeat,
+verified receipts are reused. Unknown partial outputs stop the recovery;
+do not delete them or edit the frozen plan. Success requires
+`CHECK PASSED: Shared Reward activation L1=655, L2=309, single L1=37`
+and `PUBLISHED` in the launcher log. Retry publication alone if needed.
+No L1, nPPI, single-run, QC or exclusion changes.
+
+[Trust verification](../logs/records/20261217-081936_trust-11201-model-review-20261217-081936.md)
+also passed: 646 successful L1s plus the one model limitation below.
+
 ## Trust model-1 reconciliation (December 17)
 
 The [Trust batch](../logs/records/20261216-182637_afni6-stats-20261216-091249-trust.md)
