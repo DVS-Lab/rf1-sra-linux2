@@ -1,5 +1,6 @@
 """Only the four reviewed Wave 2 runs can enter the add-on batch."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -105,3 +106,60 @@ def test_changed_plan_is_not_replaced(tmp_path):
     with pytest.raises(ValueError, match="preserved"):
         visit.freeze(path, {"old": False})
     assert json.loads(path.read_text()) == {"old": True}
+
+
+def test_check_without_plan_does_not_create_outputs(tmp_path):
+    with pytest.raises(ValueError, match="No saved 11203 L1 plan"):
+        visit.check(tmp_path.resolve(), tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("problem", [None, "AFNI", "L1", "L2", "pairing"])
+def test_saved_products_only(tmp_path, monkeypatch, capsys, problem):
+    root = tmp_path.resolve() / "linux2"
+    inputs = root / visit.wave.INPUTS
+    state = inputs / "sub-11203_ses-02"
+    runs, pairs = [], []
+    for key in visit.KEYS:
+        row = visit.afni_row(root, key)
+        name = visit.wave.measure.label(row)
+        task, run = key[2:]
+        family, model = ("ugr", 3) if task == "ugr" else ("socdoors", 1)
+        repo = root.parent / f"rf1-sra-{family}"
+        folder = repo / "derivatives" / visit.wave.VARIANT / "sub-11203/ses-02"
+        output = folder / f"L1_task-{task}_ses-02_model-{model}_type-act_run-{run}_sm-0.feat"
+        image = inputs / "after/runs" / name / visit.wave.smooth.image_name(row)
+        runs.append(dict(zip(visit.audit.KEY, key), key=name, root=str(repo), model=model,
+                         nvol=240 if task == "ugr" else 218, output=str(output), original=row["input_bold"],
+                         bold=str(image), before_mm=3.5, after_mm=5.8))
+    for first, second in [(runs[1], runs[0]), (runs[2], runs[3])]:
+        task, model = first["task"], first["model"]
+        output = Path(first["output"]).parent / f"L2_task-{task}_ses-02_model-{model}_type-act_sm-0.gfeat"
+        pairs.append(dict(task=task, input_keys=[first["key"], second["key"]],
+                          ncopes=visit.l2.NCOPES[task], output=str(output)))
+    if problem == "pairing":
+        pairs[0]["input_keys"].reverse()
+    put(state / "plan.json", json.dumps(dict(runs=runs, afni={})))
+    put(state / "l2-preflight/plan.json", json.dumps(dict(pairs=pairs, single_ugr=[])))
+    monkeypatch.setattr(visit, "reviewed", lambda *args: None)
+    monkeypatch.setattr(visit.wave.measure, "signatures", lambda row: {})
+    monkeypatch.setattr(visit.wave.measure, "validate_existing", lambda *args: {"classic_fwhm_combined": 3.5})
+    monkeypatch.setattr(visit.wave.smooth, "verify_run",
+                        lambda *args: {"classic_fwhm_combined": 5.7 if problem == "AFNI" else 5.8})
+    monkeypatch.setattr(visit.wave, "verify_ready", lambda job: not (problem == "L1" and job == runs[-1]))
+    verified = []
+
+    def verify(pair, jobs, folder, locks, launch):
+        assert not launch and folder == state
+        verified.append(pair)
+        return "ready" if problem == "L2" and pair == pairs[-1] else "reused"
+
+    monkeypatch.setattr(visit.stats, "execute_l2", verify)
+    if problem:
+        with pytest.raises(ValueError, match=problem):
+            visit.check(root, root)
+        assert "CHECK PASSED" not in capsys.readouterr().out
+    else:
+        visit.check(root, root)
+        assert verified == pairs
+        assert "CHECK PASSED" in capsys.readouterr().out
