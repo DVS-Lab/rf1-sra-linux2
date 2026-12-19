@@ -1439,6 +1439,10 @@ See `docs/task-availability-reconciliation.md` for the Linux2 workflow and limit
 
 ## Cohort-Wide TEDANA PCA Comparison
 
+The completed October experiment is frozen. Use [the preservation runbook](../docs/tedana-retirement.md)
+for `freeze_tedana.py` and `audit_tedana_retirement.py`, not the original
+runner. The new tools have no deletion mode.
+
 For the separate cohort-wide matched AIC/KIC/MDL experiment, see
 [`../docs/tedana-cohort-pca.md`](../docs/tedana-cohort-pca.md) and
 `benchmark_tedana_cohort.py`. This inventories all acquired task/session runs,

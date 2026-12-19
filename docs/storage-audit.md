@@ -49,6 +49,10 @@ other writers or peak temporary space.
 
 ### TEDANA evidence to retain before any pruning
 
+See the [December 19 preservation and dry-run runbook](tedana-retirement.md)
+for the compact archive, pinned historical receipt, scope and outstanding
+holds. No removal is implemented or authorized.
+
 - [Full validation](../logs/records/20261022-114641_tedana-cohort-pca-resume8-20261022-114641.md):
   8,343/8,343 method/run outputs checked, no findings. The
   [aggregate task/session/scanner table](../logs/records/20261120-102748_tedana-era-results-20261120-102748.md)

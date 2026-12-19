@@ -1,5 +1,9 @@
 # Cohort-wide TEDANA PCA comparison
 
+**Historical experiment.** For the December preservation job, see
+[retirement review and checks](tedana-retirement.md). Do not run the
+original cohort commands against the repaired production inputs.
+
 ## Scope and prior coverage
 
 The August cohort audit inspected production results and saved PCA estimates.
