@@ -698,6 +698,13 @@ cohort before rebuilding the canonical report, or set `RF1_MRIQC_LEGACY=1`
 for a historical build. Each build reads one MRIQC release throughout.
 See [MRIQC release notes](https://mriqc.readthedocs.io/en/26.1.1/changes.html).
 
+During migration, Wave 2 staged visit checks validate the requested runs
+separately from cohort completeness. Use
+[`--check-qc` on an existing finish directory](docs/11203-wave2.md#check-the-existing-qc-report)
+to verify without relaunching jobs. FD/tSNR flags are provisional in
+incomplete task/session groups. A visit pass does not authorize replacing
+the canonical QC report or changing exclusions.
+
 ### Live MRIQC controls
 
 Start the batch once using `run_mriqc.sh` as above. The optional `--jobs N`

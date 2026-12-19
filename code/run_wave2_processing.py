@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Process verified Wave 2 visits through fMRIPrep or finish their L1 inputs."""
 import argparse
-import csv
+from collections import Counter
 from datetime import datetime
 import fcntl
 import json
@@ -14,6 +14,8 @@ import tempfile
 
 import nibabel as nib
 
+import build_run_qc as qc
+import mriqc26
 from check_wave2_stage import check_images
 from mriqc26 import DIRECTORY
 from make_repair_runlists import DEFAULT_EXCLUSIONS_ROOT, PROJECT_ROOT
@@ -139,26 +141,78 @@ def check_resume_state(root, runs):
     return present
 
 
-def summarize_qc(table, runs):
+def summarize_qc(rows, runs):
     expected = {stem for stems in runs.values() for stem in stems}
     selected = {}
-    with table.open(newline="") as f:
-        for row in csv.DictReader(f, delimiter="\t"):
-            if row["session"] != "02" or row["subject"] not in runs:
-                continue
-            stem = f"sub-{row['subject']}_ses-02_task-{row['task']}_run-{row['run']}"
-            if stem in selected or row["qc_complete"] != "TRUE":
-                raise ValueError(f"{stem}: duplicate or incomplete staged QC")
-            selected[stem] = row
-    if set(selected) != expected:
+    for row in rows:
+        if row["session"] != "02" or row["subject"] not in runs:
+            continue
+        stem = f"sub-{row['subject']}_ses-02_task-{row['task']}_run-{row['run']}"
+        if stem in selected or not row["qc_complete"]:
+            raise ValueError(f"{stem}: duplicate or incomplete staged QC")
+        selected[stem] = row
+    if not expected or set(selected) != expected:
         raise ValueError("Staged ses-02 QC keys do not match the verified intake")
-    for task in ("doors", "socialdoors", "ugr"):
-        rows = [row for row in selected.values() if row["task"] == task]
-        flagged = sum(row["imaging_qc_outlier"] == "TRUE" for row in rows)
-        print(f"ses-02 {task}: {len(rows)} complete; {flagged} flagged (not exclusions)")
+    for task in sorted({r["task"] for r in selected.values()}):
+        group = [r for r in rows if r["session"] == "02" and r["task"] == task]
+        count = sum(r["qc_complete"] for r in group)
+        note = " (FD/tSNR flags provisional)" if count < len(group) else ""
+        print(f"ses-02 {task}: reference runs {count}/{len(group)}{note}")
     for stem, row in sorted(selected.items()):
-        if row["imaging_qc_outlier"] == "TRUE":
-            print(f"QC FLAG {stem}: {row['outlier_reasons']}")
+        print(f"{stem}: FD={row['fd_mean']:.4f} tSNR={row['tsnr']:.2f} "
+              f"coverage={row['brain_coverage_pct']:.2f}% flags={row['outlier_reasons'] or 'none'}")
+    flagged = sum(r["imaging_qc_outlier"] for r in selected.values())
+    print(f"Visit QC: {len(selected)} complete; {flagged} flagged (not exclusions).")
+
+
+def check_migration(root, rows):
+    """Identify historical coverage by exact key, never substitute old IQMs into new thresholds."""
+    missing = [r for r in rows if not r["qc_complete"]]
+    if not missing:
+        return
+    if any(r["missing_metrics"] != "fd_mean:missing_mriqc_json;tsnr:missing_mriqc_json"
+           for r in missing):
+        raise ValueError("Incomplete QC beyond missing MRIQC exports; inspect the staged report")
+    legacy = qc.index_run_files(
+        root / "derivatives/mriqc", "*_bold.json", {r["task"] for r in missing},
+        lambda _, entities: entities.get("echo") == "2" and entities.get("part") == "mag")
+    unresolved = []
+    native = Counter()
+    for row in missing:
+        key = qc.RunKey(row["subject"], row["session"], row["task"], row["run"])
+        _, problems = qc.extract_mriqc(legacy.get(key, []))
+        if problems:
+            unresolved.append(key.prefix)
+        pq, side, _ = mriqc26.products(root / row["bids_bold"], root / "bids",
+                                       root / "derivatives" / DIRECTORY)
+        native["both" if pq.is_file() and side.is_file() else
+               "partial" if pq.exists() or side.exists() else "neither"] += 1
+    print(f"COHORT INCOMPLETE: {len(missing)}/{len(rows)} missing {DIRECTORY} echo-2 JSONs; "
+          f"{len(missing) - len(unresolved)} unique legacy matches with finite FD and tSNR.")
+    print(f"Among missing exports, native Parquet + metadata present: {native['both']}; "
+          f"partial: {native['partial']}; neither: {native['neither']}. No version mixing.")
+    if unresolved:
+        raise ValueError(f"{len(unresolved)} gaps without confirmed legacy metrics; "
+                         f"first keys: {', '.join(unresolved[:5])}")
+
+
+def check_staged_qc(root, out, runs, excluded_root):
+    if (out / "subjects.txt").read_text().splitlines() != sorted(runs):
+        raise ValueError("Staged subject list does not match the verified intake")
+    modern = root / "derivatives" / DIRECTORY
+    if qc.active_mriqc(root) != modern or modern.is_symlink():
+        raise ValueError(f"Wave 2 requires {DIRECTORY}; do not use a legacy override")
+    for sub in runs:
+        issues = mriqc26.issues(root / "bids", modern, sub, "02", ["bold"])
+        if issues:
+            raise ValueError(f"sub-{sub} ses-02 MRIQC: {issues[0][1]}")
+    print("Verifying staged report against live inputs; no processing or report writes.", flush=True)
+    rows, _, errors = qc.validate_report(root, out / "qc", root / "qc/qc_policy.json", excluded_root)
+    if errors:
+        raise ValueError(f"Staged report validation: {len(errors)} errors; first: {errors[0]}")
+    summarize_qc(rows, runs)
+    check_migration(root, rows)
+    print("CHECK PASSED: selected Wave 2 visit QC inputs verified. No exclusions or cohort promotion.")
 
 
 def finish(root, out, runs, excluded_root):
@@ -181,10 +235,9 @@ def finish(root, out, runs, excluded_root):
     for mode in ("--preserve-existing", "--check"):
         run_stage(root, py, "code/genTedanaConfounds.py", *expected, mode)
     # The reference population is the whole cohort, not the new visits alone.
-    for action in ("build", "check"):
-        run_stage(root, py, "code/build_run_qc.py", action,
-                  "--output-dir", out / "qc", "--excluded-source-root", excluded_root)
-    summarize_qc(out / "qc/run_qc.tsv", runs)
+    run_stage(root, py, "code/build_run_qc.py", "build",
+              "--output-dir", out / "qc", "--excluded-source-root", excluded_root)
+    check_staged_qc(root, out, runs, excluded_root)
     print(f"CHECK PASSED: {len(runs)} ses-02 visits, {count} runs; geometry, TEDANA, "
           "combined confounds and staged QC verified. No EVs, stats or exclusion changes.")
 
@@ -193,6 +246,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="Process through fMRIPrep (default: preview)")
+    mode.add_argument("--check-qc", type=Path, metavar="FINISH_DIR",
+                      help="Verify an existing staged Wave 2 report without launching processing")
     mode.add_argument("--finish", action="store_true", help="Verify existing fMRIPrep, finish TEDANA "
                       "and confounds, and stage QC; never launch upstream processing")
     parser.add_argument("--also", nargs=2, metavar=("INTAKE", "SUBJECT:UGR_RUNS"),
@@ -211,6 +266,13 @@ def main():
         except BlockingIOError:
             parser.exit(1, "STOP: another Wave 2 intake or processing job is active.\n")
         runs = plan_batch(PROJECT_ROOT, intake, args.specs, args.also, excluded_root)
+        if args.check_qc is not None:
+            out = args.check_qc.resolve()
+            if out.parent != work or not out.name.startswith("wave2-finish-"):
+                parser.exit(1, "Expected an existing work/wave2-finish-* directory.\n")
+            verify_products(PROJECT_ROOT, runs)
+            check_staged_qc(PROJECT_ROOT, out, runs, excluded_root)
+            return
         if args.finish:
             os.environ["PATH"] = f"{Path(sys.executable).parent}:{os.environ['PATH']}"
             for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):

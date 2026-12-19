@@ -1216,19 +1216,17 @@ def compare_pair_rows(
     return errors
 
 
-def run_check(args: argparse.Namespace) -> int:
-    project_root = args.project_root.expanduser().resolve()
-    output_dir = args.output_dir.expanduser().resolve()
-    policy = load_policy(args.policy.expanduser().resolve())
+def validate_report(project_root: Path, output_dir: Path, policy_path: Path,
+                    excluded_root: Path, include_source_excluded: bool = False):
+    """Replay all metrics and flags before applying cohort or visit completeness requirements."""
+    policy = load_policy(policy_path)
     require_science_dependencies()
     errors: list[str] = []
     for relative in CANONICAL_OUTPUTS:
         if not (output_dir / relative).is_file():
             errors.append(f"missing canonical output: {relative}")
     if errors:
-        for error in errors:
-            print(f"CHECK FAILED: {error}")
-        return 1
+        return [], [], errors
     records = read_tsv(output_dir / "run_qc.tsv")
     if not records or list(records[0]) != RUN_COLUMNS:
         errors.append("run_qc.tsv is empty or has a noncanonical header")
@@ -1245,8 +1243,8 @@ def run_check(args: argparse.Namespace) -> int:
         project_root,
         policy,
         output_dir / "reference" / TARGET_MASK_NAME,
-        args.excluded_source_root.expanduser().resolve(),
-        args.include_source_excluded,
+        excluded_root,
+        include_source_excluded,
     )
     errors.extend(compare_live_rows(rows, live_rows))
     for row in rows:
@@ -1334,17 +1332,27 @@ def run_check(args: argparse.Namespace) -> int:
             errors.append(f"{workbook.name} is structurally invalid: {exc}")
     try:
         provenance = json.loads((output_dir / "provenance.json").read_text())
-        if provenance.get("policy_sha256") != sha256_file(
-            args.policy.expanduser().resolve()
-        ):
+        if provenance.get("policy_sha256") != sha256_file(policy_path):
             errors.append("provenance policy checksum disagrees with qc_policy.json")
         target_sha = provenance.get("coverage", {}).get("target_mask_sha256")
         if target_sha != sha256_file(output_dir / "reference" / TARGET_MASK_NAME):
             errors.append("provenance target-mask checksum disagreement")
     except (OSError, ValueError, TypeError) as exc:
         errors.append(f"provenance.json is invalid: {exc}")
+    return rows, expected_thresholds, errors
+
+
+def run_check(args: argparse.Namespace) -> int:
+    rows, expected_thresholds, errors = validate_report(
+        args.project_root.expanduser().resolve(),
+        args.output_dir.expanduser().resolve(),
+        args.policy.expanduser().resolve(),
+        args.excluded_source_root.expanduser().resolve(),
+        args.include_source_excluded,
+    )
     incomplete = [row for row in rows if not row["qc_complete"]]
-    print_summary(rows, expected_thresholds)
+    if rows:
+        print_summary(rows, expected_thresholds)
     if incomplete:
         print("Incomplete runs:")
         for row in incomplete:

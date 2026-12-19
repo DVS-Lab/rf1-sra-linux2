@@ -242,36 +242,34 @@ def test_coverage_resamples_target_to_run_mask_grid(tmp_path: Path) -> None:
     assert qc.compute_coverage(target, run) == 100.0
 
 
-def make_upstream_run(project: Path, subject: str, task: str, value: float) -> None:
-    prefix = f"sub-{subject}_ses-01_task-{task}_run-1"
-    bids = project / "bids" / f"sub-{subject}" / "ses-01" / "func"
+def make_upstream_run(project: Path, subject: str, task: str, value: float, session="01") -> None:
+    prefix = f"sub-{subject}_ses-{session}_task-{task}_run-1"
+    rel = Path(f"sub-{subject}/ses-{session}/func")
+    bids = project / "bids" / rel
     bids.mkdir(parents=True, exist_ok=True)
     (bids / f"{prefix}_echo-2_part-mag_bold.nii.gz").touch()
 
-    mriqc = project / "derivatives" / "mriqc" / f"sub-{subject}" / "ses-01" / "func"
+    mriqc = project / "derivatives" / "mriqc" / rel
     mriqc.mkdir(parents=True, exist_ok=True)
     (mriqc / f"{prefix}_echo-2_part-mag_bold.json").write_text(
         json.dumps({"tsnr": 20 + value, "fd_mean": 0.1 + value / 100})
     )
 
-    tedana = project / "derivatives" / "tedana" / f"sub-{subject}" / "ses-01" / "func"
+    tedana = project / "derivatives" / "tedana" / rel
     tedana.mkdir(parents=True, exist_ok=True)
     (tedana / f"{prefix}_desc-tedana_metrics.tsv").write_text(
         "component\tclassification\n0\taccepted\n1\trejected\n"
     )
 
-    fmriprep = (
-        project / "derivatives" / "fmriprep" / f"sub-{subject}" / "ses-01" / "func"
-    )
+    fmriprep = project / "derivatives" / "fmriprep" / rel
     save_mask(
         fmriprep / f"{prefix}_part-mag_space-MNI152NLin6Asym_desc-brain_mask.nii.gz",
         np.ones((2, 2, 2), dtype=np.uint8),
     )
 
 
-def test_complete_build_check_and_deterministic_regeneration(
-    tmp_path: Path, monkeypatch
-) -> None:
+@pytest.fixture
+def qc_project(tmp_path: Path, monkeypatch):
     project = tmp_path / "project"
     for index, task in enumerate(("sharedreward", "trust", "ugr"), start=1):
         make_upstream_run(project, f"1000{index}", task, float(index))
@@ -307,6 +305,12 @@ def test_complete_build_check_and_deterministic_regeneration(
         overwrite=False,
         dry_run=False,
     )
+    return build_args
+
+
+def test_complete_build_check_and_deterministic_regeneration(qc_project):
+    build_args = qc_project
+    output = build_args.output_dir
     assert qc.run_build(build_args) == 0
     first_hashes = {
         relative: hashlib.sha256((output / relative).read_bytes()).hexdigest()
@@ -320,16 +324,46 @@ def test_complete_build_check_and_deterministic_regeneration(
     }
     assert first_hashes == second_hashes
 
-    check_args = argparse.Namespace(
-        project_root=project,
-        output_dir=output,
-        policy=policy_path,
-        excluded_source_root=excluded,
-        include_source_excluded=False,
-    )
-    assert qc.run_check(check_args) == 0
+    assert qc.run_check(build_args) == 0
     assert len(list((output / "spreadsheets").glob("*_qc.xlsx"))) == 4
     assert len(list((output / "figures").glob("*_histograms.png"))) == len({(r["task"], r["session"]) for r in qc.read_tsv(output / "run_qc.tsv")})
+
+
+def test_wave2_saved_report_preserves_strict_cohort_gate(qc_project, monkeypatch):
+    import run_wave2_processing as wave
+
+    monkeypatch.delenv("RF1_MRIQC_LEGACY", raising=False)
+    args = qc_project
+    root = args.project_root
+    out = root / "work/wave2-finish-test"
+    out.mkdir(parents=True)
+    (out / "subjects.txt").write_text("10005\n")
+    args.output_dir = out / "qc"
+    (root / "qc").mkdir()
+    (root / "qc/qc_policy.json").write_bytes(args.policy.read_bytes())
+    modern = root / "derivatives" / wave.DIRECTORY
+    runs = {"10005": []}
+    for task in ("ugr", "doors", "socialdoors"):
+        make_upstream_run(root, "10005", task, 2, session="02")
+        runs["10005"].append(f"sub-10005_ses-02_task-{task}_run-1")
+    for _, img in wave.mriqc26.paths(root / "bids", "10005", "02", ["bold"]):
+        pq, side, flat = wave.mriqc26.products(img, root / "bids", modern)
+        pq.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_bytes(b"1")
+        meta = dict(mriqc_version=wave.mriqc26.VERSION, modality="bold")
+        side.write_text(json.dumps(meta))
+        flat.write_text(json.dumps(dict(meta, rf1_parquet_bytes=1, fd_mean=0.3, tsnr=33)))
+    assert qc.run_build(args) == 0
+    assert qc.run_check(args) == 1
+    before = {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
+    wave.check_staged_qc(root, out, runs, args.excluded_source_root)
+    assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
+    flat.write_text(json.dumps(dict(meta, rf1_parquet_bytes=1, fd_mean=0.5, tsnr=33)))
+    with pytest.raises(ValueError, match="upstream metric disagreement"):
+        wave.check_staged_qc(root, out, runs, args.excluded_source_root)
+    flat.unlink()
+    with pytest.raises(ValueError, match="ses-02 MRIQC"):
+        wave.check_staged_qc(root, out, runs, args.excluded_source_root)
 
 
 def test_missing_metric_is_incomplete_not_pass_or_outlier() -> None:

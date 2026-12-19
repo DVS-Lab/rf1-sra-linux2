@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -170,24 +172,22 @@ fi
     def test_finish_only_uses_acquired_runs_and_never_overwrites(self):
         runs = self.plan("10001:1")
         staged = self.intake / "qc/run_qc.tsv"
-        header = "subject\tsession\ttask\trun\tqc_complete\timaging_qc_outlier\toutlier_reasons\n"
-        rows = [f"10001\t02\t{task}\t1\tTRUE\tTRUE\tfd_mean\n"
-                for task in ("doors", "socialdoors", "ugr")]
-        put(staged, header + "".join(rows) + "10001\t01\tugr\t2\tTRUE\tFALSE\t\n")
         for complete in (False, True):
             if complete:
                 for task in ("doors", "socialdoors", "ugr"):
                     for path in wave.tedana_expected_outputs(self.root / "derivatives",
                                                              "10001", "02", task, "1"):
                         put(path)
-            with patch.object(wave, "verify_products") as verify, patch.object(wave, "run_stage") as stage:
+            with patch.object(wave, "verify_products") as verify, patch.object(wave, "run_stage") as stage, \
+                    patch.object(wave, "check_staged_qc") as check:
                 wave.finish(self.root, self.intake, runs, self.excluded)
                 verify.assert_called_once_with(self.root, runs)
+                check.assert_called_once_with(self.root, self.intake, runs, self.excluded)
             calls = [call.args for call in stage.call_args_list]
             scripts = [args[2] for args in calls]
             self.assertEqual(scripts.count("code/run_tedana.sh"), int(not complete))
             self.assertEqual(scripts[:2], ["code/fmriprep_geometry.py"] * 2)
-            self.assertEqual(scripts[-2:], ["code/build_run_qc.py"] * 2)
+            self.assertEqual(calls[-1][2:4], ("code/build_run_qc.py", "build"))
             self.assertNotIn("code/run_fmriprep.sh", scripts)
             self.assertEqual([args[-1] for args in calls if args[2] == "code/genTedanaConfounds.py"],
                              ["--preserve-existing", "--check"])
@@ -199,10 +199,58 @@ fi
                     self.assertEqual(args[args.index("--expected-runs") + 1], "3")
                 if "--output-dir" in args:
                     self.assertEqual(args[args.index("--output-dir") + 1], staged.parent)
-        for bad in (rows[:-1], rows + rows[:1], [s.replace("ugr", "trust") for s in rows]):
-            put(staged, header + "".join(bad))
+    def test_visit_flags_separate_from_completeness(self):
+        runs = self.plan("10001:1")
+        rows = [dict(subject="10001", session="02", task=task, run="1", qc_complete=True,
+                     imaging_qc_outlier=True, outlier_reasons="fd_mean", fd_mean=.4,
+                     tsnr=32., brain_coverage_pct=99.) for task in ("doors", "socialdoors", "ugr")]
+        log = io.StringIO()
+        with redirect_stdout(log):
+            wave.summarize_qc(rows + [dict(rows[0], subject="10002", qc_complete=False),
+                                      dict(rows[1], session="01", qc_complete=False)], runs)
+        self.assertIn("3 flagged (not exclusions)", log.getvalue())
+        self.assertIn("doors: reference runs 1/2 (FD/tSNR flags provisional)", log.getvalue())
+        self.assertIn("socialdoors: reference runs 1/1", log.getvalue())
+        for bad in (rows[:-1], rows + rows[:1], rows[:-1] + [dict(rows[-1], task="trust")],
+                    rows[:-1] + [dict(rows[-1], qc_complete=False)]):
             with self.assertRaises(ValueError):
-                wave.summarize_qc(staged, runs)
+                wave.summarize_qc(bad, runs)
+
+    def test_migration_requires_unique_legacy_metrics_and_never_substitutes(self):
+        row = dict(subject="10002", session="01", task="ugr", run="1", qc_complete=False,
+                   missing_metrics="fd_mean:missing_mriqc_json;tsnr:missing_mriqc_json",
+                   bids_bold="bids/sub-10002/ses-01/func/sub-10002_ses-01_task-ugr_run-1_echo-2_part-mag_bold.nii.gz")
+        old = self.root / "derivatives/mriqc"
+        flat = wave.mriqc26.products(self.root / row["bids_bold"], self.root / "bids", old)[2]
+        with self.assertRaisesRegex(ValueError, "without confirmed legacy"):
+            wave.check_migration(self.root, [row])
+        put(flat, '{"fd_mean":0.2,"tsnr":30}')
+        original = dict(row)
+        wave.check_migration(self.root, [row])
+        self.assertEqual(row, original)
+        with self.assertRaisesRegex(ValueError, "beyond missing"):
+            wave.check_migration(self.root, [dict(row, missing_metrics="brain_coverage_pct:missing")])
+        put(old / "other" / flat.name, flat.read_text())
+        with self.assertRaisesRegex(ValueError, "without confirmed legacy"):
+            wave.check_migration(self.root, [row])
+
+    def test_saved_qc_mode_never_launches_workers(self):
+        out = self.root / "work/wave2-finish-test"
+        argv = ["wave", "--check-qc", str(out), str(self.intake), "10001:1"]
+        mask = os.umask(0)
+        self.addCleanup(os.umask, mask)
+        with patch.object(sys, "argv", argv), patch.object(wave, "PROJECT_ROOT", self.root), \
+                patch.dict(os.environ, SOURCEDATA_EXCLUSIONS_ROOT=str(self.excluded)), \
+                patch.object(wave, "verify_products") as verify, patch.object(wave, "run_stage") as stage, \
+                patch.object(wave, "check_staged_qc") as check:
+            wave.main()
+            stage.assert_not_called()
+            verify.assert_called_once()
+            check.assert_called_once_with(self.root, out.resolve(), self.plan("10001:1"), self.excluded)
+            argv[2] = str(self.root / "qc")
+            with self.assertRaises(SystemExit):
+                wave.main()
+            check.assert_called_once()
 
     def test_finish_rejects_partial_and_unexpected_results_before_launch(self):
         runs = self.plan("10001:1")
@@ -237,7 +285,7 @@ fi
         with patch.object(sys, "argv", argv), patch.object(wave, "PROJECT_ROOT", self.root), \
                 patch.dict(os.environ, SOURCEDATA_EXCLUSIONS_ROOT=str(self.excluded)), \
                 patch.object(wave, "verify_products") as verify, patch.object(wave, "run_stage") as stage, \
-                patch.object(wave, "summarize_qc"):
+                patch.object(wave, "check_staged_qc"):
             wave.main()
         runs = verify.call_args.args[1]
         self.assertEqual(len(runs), 5)
