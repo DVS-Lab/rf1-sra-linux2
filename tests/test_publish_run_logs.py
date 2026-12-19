@@ -177,6 +177,13 @@ def test_publish_is_opt_in_and_missing_or_unsafe_record_rejected(repos):
     assert git(remote, "rev-parse", "main") == tip
 
 
+def test_trailing_check_flag_reaches_command(repos):
+    _, _, linux = repos
+    result = logged(linux, "--", "bash", "-euc", 'test "$1" = "--check"', "verify", "--check")
+    assert result.returncode == 0, result
+    assert "CHECK COMMAND:" not in result.stdout
+
+
 @pytest.mark.parametrize("command_exit", [0, 14])
 def test_publisher_failure_retains_record_and_prints_retry(repos, command_exit):
     _, _, linux = repos

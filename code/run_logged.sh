@@ -10,7 +10,8 @@ writes one compact Git-trackable record under logs/records/.
 
 The -- marker means run_logged.sh options stop there and the real command
 starts after it. The optional --check marker starts a checker command that runs
-only after COMMAND exits 0.
+only after COMMAND exits 0. A final --check without a checker command is
+passed through as an argument to COMMAND.
 --publish uploads just this record to origin/main, including failed runs.
 Use only for commands whose arguments and recorded output are shareable.
 USAGE
@@ -60,7 +61,7 @@ fi
 cmd=()
 check_cmd=()
 while (($#)); do
-  if [[ "$1" == "--check" ]]; then
+  if [[ "$1" == "--check" && $# -gt 1 ]]; then
     shift
     check_cmd=("$@")
     break

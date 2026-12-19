@@ -78,8 +78,8 @@ def checked_pairs(plan, runs):
     return pairs
 
 
-def check(root, excluded):
-    """Read frozen plans and products only. Never call the preflight or design writers."""
+def saved_runs(root, excluded):
+    """Verify the original AFNI products without smoothing or regenerating the EVs."""
     inputs = root / wave.INPUTS
     state = inputs / "sub-11203_ses-02"
     require(state.resolve() == state, "Redirected visit state")
@@ -91,9 +91,10 @@ def check(root, excluded):
         print(f"{name}: before/after receipts: " + "/".join(
             str((inputs / stage / "runs" / name / "receipt.json").is_file())
             for stage in ("before", "after")))
-    require((state / "plan.json").is_file(), "No saved 11203 L1 plan; cannot verify completed fits")
+    path = state / "plan.json"
+    require(path.is_file() and not path.is_symlink(), "No saved 11203 L1 plan; cannot verify completed fits")
     reviewed(root, excluded)
-    plan = stats.read(state / "plan.json")
+    plan = stats.read(path)
     runs, contract = plan["runs"], plan["afni"]
     require([audit.key(j) for j in runs] == KEYS, "Unexpected saved L1 keys")
     for key, job in zip(KEYS, runs):
@@ -109,7 +110,6 @@ def check(root, excluded):
                 and 0 < initial < wave.smooth.TARGET and wave.smooth.LOWER <= achieved <= wave.smooth.UPPER,
                 f"{name}: AFNI input or smoothness mismatch")
         print(f"AFNI VERIFIED {name}: {initial:.3f} -> {achieved:.3f} mm")
-    jobs = {j["key"]: j for j in runs}
     for job in runs:
         task, run = job["task"], job["run"]
         family, model = ("ugr", 3) if task == "ugr" else ("socdoors", 1)
@@ -117,8 +117,17 @@ def check(root, excluded):
         folder = repo / "derivatives" / wave.VARIANT / "sub-11203/ses-02"
         output = folder / f"L1_task-{task}_ses-02_model-{model}_type-act_run-{run}_sm-0.feat"
         require(job["root"] == str(repo) and job["output"] == str(output) and output.resolve() == output
-                and job["nvol"] == (240 if task == "ugr" else 218) and wave.verify_ready(job),
-                f"{job['key']}: missing or unexpected L1 fit")
+                and job["model"] == model and job["nvol"] == (240 if task == "ugr" else 218),
+                f"{job['key']}: unexpected L1 plan")
+    return state, runs
+
+
+def check(root, excluded):
+    """Read frozen plans and products only. Never call the preflight or design writers."""
+    state, runs = saved_runs(root, excluded)
+    jobs = {j["key"]: j for j in runs}
+    for job in runs:
+        require(wave.verify_ready(job), f"{job['key']}: missing L1 fit")
         print(f"L1 VERIFIED: {job['key']}")
     pairs = checked_pairs(stats.read(state / "l2-preflight/plan.json"), runs)
     for pair in pairs:
@@ -131,6 +140,25 @@ def check(root, excluded):
                 f"{task}: missing or unexpected L2 fit")
         print(f"L2 VERIFIED: {task}")
     print("CHECK PASSED: 11203 ses-02, 4 AFNI images, 4 activation L1s and 2 fixed-effects L2s. No refits.")
+
+
+def resume(root, excluded, locks):
+    """Fit only the outstanding jobs in the verified, visit-specific preflight."""
+    state, runs = saved_runs(root, excluded)
+    pending = []
+    for job in runs:
+        name = job["key"]
+        design = state / "designs" / name / "target6.fsf"
+        confounds = state / "confounds" / f"{name}_desc-FmriprepOnlyConfounds.tsv"
+        require(job["rendered"] == str(design) and design.resolve() == design
+                and job["confounds"] == str(confounds) and confounds.resolve() == confounds,
+                f"{name}: unexpected saved design or confounds path")
+        # verify_ready also checks the input signatures and FSF digest for unfitted jobs.
+        if not wave.verify_ready(job):
+            wave.check_design(design, job)
+            pending.append(job)
+    print(f"RESUME: 4 saved designs verified; {len(pending)} L1s to fit. No EV or AFNI reruns.", flush=True)
+    finish(root, excluded, locks, state, runs, pending)
 
 
 def run(root, excluded, locks, launch):
@@ -152,6 +180,10 @@ def run(root, excluded, locks, launch):
     if not launch:
         print("Preflight only; no fits launched.")
         return
+    finish(root, excluded, locks, state, runs, pending)
+
+
+def finish(root, excluded, locks, state, runs, pending):
     if pending:
         wave.batch("FEAT", pending, lambda job: wave.fit(job, state, locks), 4)
     require(all(wave.verify_ready(j) for j in runs), "Not all four L1 fits verified")
@@ -176,7 +208,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--launch", action="store_true", help="Fit only after all four designs pass")
-    mode.add_argument("--check", action="store_true", help="Verify existing products without preparing or fitting")
+    mode.add_argument("--resume", action="store_true", help="Fit missing models from the frozen preflight only")
+    mode.add_argument("--verify-only", "--check", dest="check", action="store_true",
+                      help="Verify existing products without preparing or fitting")
     args = parser.parse_args()
     os.umask(0)
     root = wave.ev.PROJECT_ROOT
@@ -192,6 +226,8 @@ def main():
             wave.measure.LOCK_FDS = wave.smooth.LOCK_FDS = locks
             if args.check:
                 check(root, excluded)
+            elif args.resume:
+                resume(root, excluded, locks)
             else:
                 run(root, excluded, locks, args.launch)
     except Exception as exc:

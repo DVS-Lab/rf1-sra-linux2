@@ -114,6 +114,39 @@ def test_check_without_plan_does_not_create_outputs(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("problem", [None, "input", "design", "partial"])
+def test_resume_uses_saved_designs_only(tmp_path, monkeypatch, problem):
+    state = tmp_path.resolve()
+    runs = []
+    for key in visit.KEYS:
+        name = visit.wave.measure.label(visit.afni_row(state, key))
+        design = put(state / "designs" / name / "target6.fsf", "preflight")
+        conf = put(state / "confounds" / f"{name}_desc-FmriprepOnlyConfounds.tsv", "1")
+        runs.append(dict(key=name, output=str(state / (name + ".feat")),
+                         rendered=str(design), fsf_sha256=visit.wave.measure.digest(design),
+                         inputs=[visit.base.signature(conf)], confounds=str(conf)))
+    if problem == "input":
+        Path(runs[-1]["confounds"]).write_text("different")
+    if problem == "design":
+        Path(runs[-1]["rendered"]).write_text("different")
+    if problem == "partial":
+        Path(runs[-1]["output"]).mkdir()
+    checked, submitted = [], []
+    verify = visit.wave.verify_ready
+    monkeypatch.setattr(visit, "saved_runs", lambda *args: (state, runs))
+    monkeypatch.setattr(visit.wave, "verify_ready", lambda job: job == runs[0] or verify(job))
+    monkeypatch.setattr(visit.wave, "check_design", lambda fsf, job: checked.append(job))
+    monkeypatch.setattr(visit, "finish", lambda *args: submitted.extend(args[-1]))
+    if problem:
+        with pytest.raises(ValueError, match="changed|Unverified"):
+            visit.resume(state, state, ())
+        assert not submitted
+    else:
+        visit.resume(state, state, ())
+        assert checked == submitted == runs[1:]
+        assert not (state / "l2-preflight").exists()
+
+
 @pytest.mark.parametrize("problem", [None, "AFNI", "L1", "L2", "pairing"])
 def test_saved_products_only(tmp_path, monkeypatch, capsys, problem):
     root = tmp_path.resolve() / "linux2"
