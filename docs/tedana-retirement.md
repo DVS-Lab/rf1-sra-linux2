@@ -5,6 +5,38 @@
 Not production TEDANA, its confounds, the earlier sentinel benchmark or the
 downstream imaging analyses. This is not a new denoising run.
 
+## December 19 closeout — metadata explained, retirement still on hold
+
+The dry run finished at 16:16 UTC. All 176 shards verified (602,408 retained
+files, 2,781 paired runs), with 520,723 experimental NIfTIs inventoried by
+metadata only. Seven sibling scans completed without a flagged reference.
+Preservation receipt SHA-256:
+`ce3d18911cd97a8d64e82dc7aa8b9f71da880c8d2025810408340229792875f7`.
+
+**31/31 protected differences reconciled for this snapshot.** The live files
+still matched the dry-run observations. This disposition supplements the
+original receipts; it is not a verifier exception for future changes.
+
+- Both current BIDS participant files matched, by SHA-256, the unique
+  backup of each with the October size and nanosecond mtime. The October
+  and December applied builds both passed with 352 rows and identical TSV
+  digests. These two differences were timestamps only.
+- All 29 live QC files matched the exact Git bytes in `587162a8`.
+  All 29 pre-refresh blobs in `fc4013a7` matched the historical sizes.
+  Comparing those Git versions, nine files were identical and 20 changed.
+  The [October 25 refresh](../logs/records/20261025-121138_qc-afni-smoothness-20261025-121138.md)
+  passed canonical and scanner-era checks. Both tables went from 2,781 to
+  2,786 runs: five additions (two Doors, two UGR, one Social Doors), no
+  removals, four changed existing rows (two Doors, one Social Doors, one
+  UGR). No Shared Reward rows changed. No rollback or new exclusions.
+
+The compact archive remains on ZPOOL. Budget at least 100 GiB plus
+headroom elsewhere (~104 GB logical, not the compressed allocation).
+An independent authorized copy and restore check, owner approval and
+fresh consumer checks remain outstanding. No image removal authorized.
+For Shared Reward, use the [existing production handoff](https://github.com/DVS-Lab/sharedreward-aging/blob/main/docs/COOPER_ANALYSIS_HANDOFF.md);
+the storage review does not require model refits.
+
 ## Check the December 19 Linux2 jobs
 
 The copy and scoped dependency scan were launched independently with
