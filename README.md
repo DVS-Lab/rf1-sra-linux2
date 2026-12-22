@@ -543,6 +543,26 @@ pre-upgrade and one post-upgrade scanner/heuristic case if available. Keep that
 validation list under `logs/validation/` or another review-only location; do
 not make it a production default unless David asks.
 
+## FLAIR defacing
+
+New conversions run PyDeface separately on T1w and FLAIR. An existing visit
+skipped by `prepdata.sh` stays untouched. Use the [FLAIR backfill](code/README.md#deface_flairsh)
+to prepare private copies for older visits without reconverting the session.
+
+From the project root on Linux2, first preview all eligible BIDS visits.
+Stage one visit, inspect it, then expand to the cohort. Staging is resumable.
+
+```bash
+bash code/deface_flair.sh --dry-run
+bash code/deface_flair.sh --stage --subject 11203 --session 01
+bash code/deface_flair.sh --stage --jobs 4
+```
+
+The output under `work/flair-deface/candidates/` contains FLAIR NIfTIs only.
+Keep it private until the images have been checked for residual facial anatomy
+and loss of brain tissue. Never publish the work directory. Staging leaves
+the original BIDS data and existing results intact.
+
 ## Advanced: Logged Runs
 
 Use `--dry-run` first for pipeline stages that support it. `prepdata.sh` runs

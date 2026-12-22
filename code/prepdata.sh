@@ -5,7 +5,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: bash prepdata.sh [--dry-run] [--overwrite] [--include-source-excluded] [--wave2-ugr-runs 1|2] SUBJECT SESSION
 
-Converts DICOMs and behavior to BIDS, defaces T1w data, shifts scans.tsv
+Converts DICOMs and behavior to BIDS, defaces T1w and FLAIR, shifts scans.tsv
 dates, validates the staged session, and stops. Run MRIQC separately.
 USAGE
 }
@@ -343,6 +343,13 @@ if ((${#t1_files[@]} > 0)); then
     def="${t1%.nii.gz}_defaced.nii.gz"
     [[ -f "$def" ]] && mv -f "$def" "$t1"
   done
+fi
+
+# Process every FLAIR on its own grid, including visits without a T1w.
+# The staged session is discarded on any error, before replacing live data.
+if [[ -d "$staged_session/anat" ]]; then
+  PYDEFACE_CMD="$PYDEFACE_CMD" "$acquisition_python" -B \
+    "$scriptdir/deface_flair.py" --conversion "$staged_session"
 fi
 
 scans_tsv="${staged_session}/sub-${sub}_ses-${ses}_scans.tsv"

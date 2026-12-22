@@ -165,7 +165,7 @@ Each entry uses the same fields so operators can scan quickly.
 - Status: Production wrapper.
 - Purpose: Launch imaging and behavioral BIDS conversion for every listed subject and session.
 - Inputs: `sublist-new.txt`, raw DICOMs, private task logs, and `prepdata.sh`.
-- Outputs: BIDS sessions, canonical events, defaced T1w images, and shifted `scans.tsv` files.
+- Outputs: BIDS sessions, canonical events, defaced T1w and FLAIR images, and shifted `scans.tsv` files.
 - Typical command: `bash run_prepdata.sh --sublist "$SUBLIST" --jobs 6`.
 - Checker: `bash check_bids.sh --sublist "$SUBLIST"`.
 - Notes: Prints the subject list and job plan before launching.
@@ -177,7 +177,62 @@ Each entry uses the same fields so operators can scan quickly.
 - Outputs: One staged and then live BIDS subject/session tree.
 - Typical command: normally called by `run_prepdata.sh`.
 - Checker: `check_bids.sh`.
-- Notes: Stages all transformations and events validation before replacing live BIDS outputs; `--overwrite` is required for replacement. Matching existing events are preserved in the stage so missing private logs cannot silently erase curated behavior. Uses `PYDEFACE_CMD`, defaulting to `/ZPOOL/data/tools/anaconda/tug87422/envs/pydeface-2.1/bin/pydeface`; override that variable for another executable. Every generated T1w is defaced, including run-numbered T1w acquisitions. XA30 T1w selection keeps only scanner-normalized (`NORM`) MPRAGE representations when any are present, avoiding duplicate original/normalized BIDS runs. If a newer export has no `NORM` representation, it retains every full `T1w-anat_mpg_07sag_iso` acquisition instead of dropping all T1w inputs. `sub-11891` session 01 uses its nested source-data path explicitly. Reviewed same-session return visits are combined only through `supplemental_sources.tsv` and a temporary scratch symlink view; sourcedata are not modified. Only these manifest-authorized combined sessions use the custom HeuDiConv grouping hook, which preserves visit separation in collision-free in-memory series IDs; ordinary conversions keep the default study-UID grouping. For the single-run Doors and Social Doors tasks, duplicate complete acquisitions resolve consistently to the final selected BOLD, phase, and paired SBRef. Raw localizer and PhoenixZIPReport series remain in sourcedata, but HeuDiConv filters them during indexing.
+- Notes: Stages all transformations and events validation before replacing live BIDS outputs; `--overwrite` is required for replacement. Matching existing events are preserved in the stage so missing private logs cannot silently erase curated behavior. Uses `PYDEFACE_CMD`, defaulting to `/ZPOOL/data/tools/anaconda/tug87422/envs/pydeface-2.1/bin/pydeface`; override that variable for another executable. Every generated T1w and FLAIR is processed, including run-numbered images. See the [FLAIR checks](#deface_flairsh) below. XA30 T1w selection keeps only scanner-normalized (`NORM`) MPRAGE representations when any are present, avoiding duplicate original/normalized BIDS runs. If a newer export has no `NORM` representation, it retains every full `T1w-anat_mpg_07sag_iso` acquisition instead of dropping all T1w inputs. `sub-11891` session 01 uses its nested source-data path explicitly. Reviewed same-session return visits are combined only through `supplemental_sources.tsv` and a temporary scratch symlink view; sourcedata are not modified. Only these manifest-authorized combined sessions use the custom HeuDiConv grouping hook, which preserves visit separation in collision-free in-memory series IDs; ordinary conversions keep the default study-UID grouping. For the single-run Doors and Social Doors tasks, duplicate complete acquisitions resolve consistently to the final selected BOLD, phase, and paired SBRef. Raw localizer and PhoenixZIPReport series remain in sourcedata, but HeuDiConv filters them during indexing.
+
+### `deface_flair.sh`
+
+Use the same account and environment as `prepdata.sh`. The wrapper uses
+`PYDEFACE_CMD` (PyDeface 2.1), FSL (`fsl`, `flirt`, `bet` and `FSLDIR`), and
+the acquisition Python with NiBabel and NumPy. The worker
+`deface_flair.py` runs PyDeface on a private copy of each native FLAIR.
+This works independently of T1w availability, orientation or slice spacing.
+During conversion, a failure stops the entire staged visit before installation.
+
+From the project root, omit both filters to select every eligible RF1 visit.
+The backfill reads only `bids/sub-*/ses-*/anat/*_FLAIR.nii[.gz]` and skips
+source exclusions. It does not regenerate sidecars, events, or other images.
+
+```bash
+bash code/deface_flair.sh --dry-run
+bash code/deface_flair.sh --stage --subject 11203 --session 01
+bash code/deface_flair.sh --stage --jobs 4
+bash code/deface_flair.sh --dry-run
+```
+
+- Preview is the default. `pending` means there is no matching record.
+  `ready` means both the input and the staged image match their recorded
+  SHA-256 values. `already defaced` means the current file matches a
+  recorded output. Keep these private records across runs.
+- `--stage` writes separate images with BIDS-relative names under
+  `work/flair-deface/candidates/`. The parallelism applies only to staging.
+  A hold returns nonzero. Reruns reuse validated candidates. Investigate
+  changed inputs, mismatched outputs and unrecorded prior defacing before
+  proceeding. Use the same filters to preview a subset.
+- To **replace live BIDS files**, first inspect the candidates and pause
+  processing that reads those visits. For example, to install one reviewed visit
+  run `bash code/deface_flair.sh --install --subject 11203 --session 01`.
+  Omitting the filters installs the entire eligible cohort. The installer
+  takes the Wave 2 lock, preflights the selected set and backs up each original
+  under `work/flair-deface/originals/<input SHA-256>/<BIDS-relative path>`.
+  It verifies each backup before atomic replacement. An interrupted batch
+  can leave some visits installed. Recheck the preview and resume the same
+  command. For rollback, stop concurrent jobs, verify both digests in
+  `receipts/`, then restore the corresponding original to the same relative
+  path under `bids/`. Keep originals, candidates and receipts private.
+- The registered PyDeface keep mask is thresholded at 0.999. Preserve the
+  original samples inside it and set all other samples to physical zero.
+  Verify the saved grid, qform and sform, scaling, data type and all voxel
+  values. Hold scans with less than 1 mL of anterior signal removed, an
+  implausible BET mask (outside 500–2200 mL), or any changed voxel within
+  that mask. BET uses a fractional intensity threshold of 0.4. These are
+  screening heuristics. Check the face and brain boundaries before release.
+- Installation changes input hashes and timestamps. MRIQC checks can flag
+  older FLAIR reports, and prior WMH audit snapshots can fail verification.
+  Preserve original inputs for reproducing the historical analyses. Recompute
+  FLAIR-dependent results if new analyses require the replacement images.
+  Existing derivatives and private reports can themselves contain facial
+  anatomy. This operation leaves them and all source DICOMs unchanged.
+
 
 ### `participants.py`
 - Status: Baseline demographic recovery and production helper.
